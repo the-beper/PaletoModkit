@@ -91,11 +91,14 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="1.9.2-rc.1" date="2026-12-01" type="development">
+    <release version="1.9.2" date="2026-12-01">
       <description>
-        <p>Release candidate: a maintenance release with build attestations for the release files and more checks before a release is signed, with no change in what the app does.</p>
+        <p>A maintenance release: line numbers and more text encodings in the text preview, two small fixes to the interface, and build attestations and more checks in the release pipeline.</p>
         <ul>
-          <li>Every release file except SHA256SUMS now has a build attestation: gh attestation verify shows that the release workflow of this repository built it, from this tag (docs/release.md, Artifacts and how to verify them).</li>
+          <li>Text previews show line numbers; a long line that wraps over several rows keeps one number.</li>
+          <li>Text files in UTF-16 or Windows-1252, as Windows tools often write them, are shown as read-only text instead of hex.</li>
+          <li>The close button of dialogs shows a frame under the pointer, and the file list no longer shows a sliver of a cut row above the status bar.</li>
+          <li>Every release file except SHA256SUMS has a build attestation: gh attestation verify shows that the release workflow of this repository built it, from this tag (docs/release.md, Artifacts and how to verify them).</li>
           <li>The built programs are started before the tarball, the AppImage and the Flatpak are packed, so a missing library, a broken converter or a wrong version stops the build.</li>
           <li>Nothing is signed or published unless CI passed on the tagged commit, and the sandbox permissions of the Flatpak are checked against a reviewed list.</li>
           <li>sha2 is at 0.11.3, in place of the withdrawn 0.11.2.</li>
