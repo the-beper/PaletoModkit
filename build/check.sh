@@ -64,6 +64,13 @@ for t in build/ci/changes-test.sh build/release/tarball-test.sh build/clean-dist
         *) exit "$code" ;;
     esac
 done
+code=0
+sh build/dev-run-test.sh || code=$?
+case $code in
+    0) ;;
+    77) skip "dev-run-test.sh" "bwrap is missing or cannot create a user namespace" ;;
+    *) exit "$code" ;;
+esac
 done_step
 
 if command -v shellcheck >/dev/null 2>&1; then

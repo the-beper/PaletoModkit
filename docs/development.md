@@ -4,6 +4,7 @@
 - [Building](#building)
 - [Tests](#tests)
 - [Screenshots](#screenshots)
+- [Trying a dev build](#trying-a-dev-build)
 - [Checks against a real game](#checks-against-a-real-game)
 - [Contributing](#contributing)
 - [Packaging](#packaging)
@@ -49,7 +50,7 @@ build/check.sh
 1. the docs link test (`build/ci/docs-links-test.py`);
 2. clippy;
 3. `cargo test` with an empty home folder (see below);
-4. the packaging tests that need no flatpak or ostree;
+4. the packaging tests that need no flatpak or ostree, and `build/dev-run-test.sh` (the sandbox of [`build/dev-run.sh`](#trying-a-dev-build), skipped where bubblewrap cannot create a user namespace);
 5. `shellcheck`;
 6. the desktop, AppStream and MIME file checks;
 7. `cargo deny check`.
@@ -89,6 +90,32 @@ PALETO_SCREENS=$PWD/docs/images cargo test --release -p paleto-modkit --test scr
 # Every menu and window, to review how they read (uses the installed game as it is, read-only)
 PALETO_SCREENS=/tmp/tour cargo test -p paleto-modkit --test screens tour -- --nocapture
 ```
+
+## Trying a dev build
+
+```bash
+build/dev-run.sh                    # the installed game, copied clean
+build/dev-run.sh --fake             # a small synthetic game, no installed game needed
+build/dev-run.sh --game DIR         # another game folder
+build/dev-run.sh -- <app options>   # anything after the options goes to the app
+```
+
+The script builds the debug GUI (at low priority, on all but 4 cores; `PALETO_DEV_NO_BUILD=1` skips it) and runs it on the desktop's Wayland session inside a [bubblewrap](https://github.com/containers/bubblewrap) sandbox (the `bwrap` that comes with Flatpak). It is for trying a change by hand; the tests never need it.
+
+| What | How |
+| :--- | :--- |
+| Filesystem | Read-only everywhere (`--ro-bind / /`) except the sandbox, so the kernel refuses (`EROFS`) the app's writes to the game's original files, to `~/.local/share/paleto` and to `~/.var/app`. `/tmp` and `/dev/shm` are private tmpfs; the rest of `/dev` is shared (graphics). |
+| Sandbox | A folder in `/dev/shm` holding `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME` and `TMPDIR`. It is deleted when the app exits; the sandboxes of runs killed hard are deleted by the next run. `PALETO_DEV_SANDBOX_DIR=DIR` puts it in a folder on disk instead. |
+| Game | Links to the original files, without the real `mods/` or tools (as the README screenshots do, `crates/gui/tests/screens.rs`), with an empty `mods/` of its own, at `$HOME/.local/share/Steam/steamapps/common/<name>` in the sandbox, where the app's detection finds it. The installed game is found as the app does (Steam libraries, `libraryfolders.vdf`; Enhanced before Legacy). `--fake` builds `update/update.rpf` and `x64a.rpf` with the `paleto` CLI, holding a few text and XML files. |
+| Data | `keys.bin` and `magic.dat` are copied from the real data folder when it has them; settings start empty on every run. |
+| Session | The real Wayland socket and session bus, so file dialogs go through the portal and the theme follows it. A desktop service the app asks over the bus (a portal, systemd) is not confined. |
+
+Limits:
+
+- Whatever the app saves outside the sandbox fails, an export to `~/Downloads` included.
+- No Wine prefix features: Steam's `compatdata` is not in the sandbox.
+- Editing an archive copies it into the sandbox's `mods/`: with a sandbox in RAM a multi-gigabyte archive can fill it, so use `PALETO_DEV_SANDBOX_DIR`.
+- The app is one instance per session bus (`io.github.the_beper.PaletoModkit`): the script refuses to start while that name has an owner, the Flatpak included. It also refuses to run as root, without a Wayland session, and for a game folder under `/tmp` or `/dev`.
 
 ## Checks against a real game
 
@@ -135,6 +162,7 @@ Pull requests and issues are welcome; [CONTRIBUTING.md](../CONTRIBUTING.md) says
 | `build/release/version-bump.sh` | Sets the version of a release in `Cargo.toml`, `Cargo.lock` and the metainfo ([release.md](release.md#cutting-a-release)); `build/release/version-bump-test.sh` tests it. |
 | `build/ci/changes.sh` | Says from the list of changed files (stdin) which CI jobs have work: `rust` (clippy, tests, MSRV build) and `release` (release scripts and their tests, desktop file checks, workflow lint). Documentation and repository files set neither; the build and release scripts and their tests, `release.conf`, `permissions.txt`, the manifest, `release.yml`, `dependabot.yml` (zizmor checks it), `tools/` and `third_party/` set `release`; anything else, and an empty list, sets both. `build/ci/changes-test.sh` tests it. |
 | `build/ci/docs-links-test.py` | Checks the relative links, images and `#anchors` of the Markdown pages at the root and in `docs/` (Python 3.12 or later, standard library only); exits 1 and lists every broken one. |
+| `build/dev-run.sh` | Builds the GUI and runs it in a throwaway sandbox for a hand test ([Trying a dev build](#trying-a-dev-build)); `build/dev-run-test.sh` tests it with a stub for the GUI. |
 | `build/check.sh` | Runs the checks to run before a commit ([Tests](#tests)). |
 | `build/install.sh` | Installs into `~/.local` (or `$PREFIX`) from a release tarball or from a source tree; `--uninstall` removes it. |
 | `build/build-cwconv.sh` | Builds `paleto-cwconv`, self-contained. |

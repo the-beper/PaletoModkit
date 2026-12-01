@@ -175,6 +175,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq flatpak ostree shellcheck desktop-file-utils appstream libxml2-utils
+      - name: Sandbox of dev-run.sh
+        if: steps.changes.outputs.release == 'true'
+        # Exit 77 is a skip: bwrap (it comes with flatpak) cannot create a user namespace on this runner. The --fake part needs the CLI, which this job does not build.
+        run: |
+          code=0
+          sh build/dev-run-test.sh || code=$?
+          if [ "$code" -eq 77 ]; then
+            echo "::notice title=dev-run-test.sh::skipped: bwrap cannot create a user namespace on this runner"
+            code=0
+          fi
+          exit "$code"
       - name: Validate desktop integration files
         if: steps.changes.outputs.release == 'true'
         run: |
