@@ -113,4 +113,4 @@ GPL-3.0-or-later. See [LICENSE](LICENSE), and [THIRD_PARTY.md](THIRD_PARTY.md) f
 *Paleto Modkit is an independent open-source project, not affiliated with or endorsed by Rockstar Games, Take-Two Interactive or the OpenIV team.*
 
 ## AI disclosure
-Generative AI assistend me in writing the code and drafting the documentation.
+Generative AI assisted me in writing the code and drafting the documentation.
