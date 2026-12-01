@@ -86,6 +86,7 @@ stage() {
 
 # Tarball.
 stage "$DIST/$NAME"
+"$ROOT/build/smoke-test.sh" "$DIST/$NAME" "$VERSION"
 install -Dm755 build/install.sh "$DIST/$NAME/install.sh"
 cp README.md LICENSE THIRD_PARTY.md "$DIST/$NAME/"
 # Fixed order, owner, modes and time (the commit's), so the same files give the same archive.
@@ -109,6 +110,8 @@ export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/usr/bin/paleto-modkit" "$@"
 RUN
 chmod +x "$APPDIR/AppRun"
+# What AppRun gives the program: the AppImage's own libraries first. appimagetool packs the folder unchanged.
+LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$ROOT/build/smoke-test.sh" "$APPDIR/usr" "$VERSION"
 # Extract-and-run works without FUSE (CI runners, containers).
 # The update information lets AppImageUpdate fetch deltas. appimagetool writes the .zsync file
 # in the current folder, not next to the AppImage, and needs zsyncmake (the zsync package).

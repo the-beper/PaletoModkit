@@ -3,9 +3,9 @@
 # repository, the GitHub CLI wrappers and the checks of OSTree repositories and archives.
 # Exit codes of every release script: 0 ok or nothing to do; 1 usage or internal error; 2 validation (format,
 # mismatch, missing file, checksum, structure); 3 policy refusal (downgrade, same tag with another commit or
-# content, Flatpak identity change); 4 signing (secret missing, wrong key, gpg or ostree failure); 5 remote
-# conflict or unreadable remote (lease lost, gh-pages missing, tag moved, several releases for one tag, Pages ahead
-# of the release, gh-pages below the published release, GitHub answer missing or malformed).
+# content, Flatpak identity change); 4 signing (secret missing, wrong key, gpg or ostree failure, a release file without a
+# valid build attestation); 5 remote conflict or unreadable remote (lease lost, gh-pages missing, tag moved, several releases
+# for one tag, Pages ahead of the release, gh-pages below the published release, GitHub answer missing or malformed).
 #   RELEASE_CONF  the pins file (default: release.conf next to the scripts)
 #   REMOTE        git URL of the repository (default: https://github.com/$GITHUB_REPOSITORY.git)
 #   GH_REPO, GH_TOKEN  for the gh wrappers; the token never goes in a URL, a git config or a command line
@@ -125,6 +125,11 @@ check_pinned() {
     is_hex "$2" 64 || die 2 "$3: the job that made it pinned no SHA-256 (it is empty or not a hash): nothing is trusted"
     [ "$(sha256_of "$1")" = "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ] || die 2 "$3 is not the file the job that made it pinned"
 }
+# check_run_records MANIFEST SIGNED: the two records are the files that the jobs that made them pinned.
+check_run_records() {
+    check_pinned "$1" "${MANIFEST_SHA256:-}" release-manifest.txt
+    check_pinned "$2" "${SIGNED_SHA256:-}" flatpak-signed.txt
+}
 
 # ---- small files ----------------------------------------------------------------------------------------------
 
@@ -137,6 +142,91 @@ sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 xml_first_release() {
     awk '/<release / && !done { v = $0; sub(/.*version="/, "", v); sub(/".*/, "", v); d = $0; sub(/.*date="/, "", d); sub(/".*/, "", d)
         t = ($0 ~ /type="development"/) ? "development" : "stable"; print v, d, t; done = 1 }' "$1"
+}
+
+# ---- Flatpak runtime and permissions --------------------------------------------------------------------------
+
+# conf_runtime: FLATPAK_RUNTIME of release.conf, or exit 2 when it is empty or not a branch like 26.08.
+conf_runtime() {
+    cr=$(conf FLATPAK_RUNTIME)
+    [ -n "$cr" ] || die 2 "FLATPAK_RUNTIME is empty in $RELEASE_CONF"
+    one_line "$cr" && printf '%s\n' "$cr" | grep -Eq '^[0-9]+\.[0-9]+$' || die 2 "FLATPAK_RUNTIME in $RELEASE_CONF is not a runtime branch like 26.08: $cr"
+    printf '%s\n' "$cr"
+}
+
+# check_runtime_pins MANIFEST: the runtime-version of the manifest and the freedesktop-<branch> tag of FLATPAK_IMAGE are
+# FLATPAK_RUNTIME, or exit 2. The manifest cannot read release.conf, so this is what keeps them together.
+check_runtime_pins() {
+    crp_want=$(conf_runtime)
+    [ -f "$1" ] || die 2 "$1 is missing"
+    crp_lines=$(grep -c '^runtime-version:' "$1" || true)
+    [ "$crp_lines" = 1 ] || die 2 "$1 has $crp_lines runtime-version lines, not one"
+    crp_have=$(sed -n 's/^runtime-version: *//p' "$1" | tr -d "'\"")
+    [ "$crp_have" = "$crp_want" ] || die 2 "$1 has runtime-version ${crp_have:-none}, FLATPAK_RUNTIME in $RELEASE_CONF is $crp_want"
+    crp_tag=$(conf FLATPAK_IMAGE)
+    crp_tag=${crp_tag%@*}
+    crp_tag=${crp_tag##*:}
+    [ "$crp_tag" = "freedesktop-$crp_want" ] || die 2 "FLATPAK_IMAGE in $RELEASE_CONF has the tag ${crp_tag:-none}, not freedesktop-$crp_want"
+}
+
+# allowed_permissions FILE: the entries of the permission allowlist (build/flatpak-permissions.txt: finish-args, comment lines
+# start with #), sorted. Exit 2 for a line that is not a finish-arg or an entry listed twice.
+allowed_permissions() {
+    [ -f "$1" ] || die 2 "$1 is missing"
+    ap=$(grep -v -e '^#' -e '^$' "$1" | LC_ALL=C sort || true)
+    if [ -n "$ap" ] && printf '%s\n' "$ap" | grep -qv '^--[a-z-]*=[^ ]'; then die 2 "$1 has a line that is not a finish-arg"; fi
+    if [ -n "$ap" ] && [ -n "$(printf '%s\n' "$ap" | uniq -d)" ]; then die 2 "$1 lists an entry twice"; fi
+    printf '%s\n' "$ap"
+}
+
+# manifest_permissions MANIFEST: the finish-args of the manifest, sorted. A line that is not a plain "- --arg" entry or a comment
+# is listed with a ? in front, which no allowlist entry has, and so is a top-level line that is not a plain key: a quoted or
+# spaced key ("finish-args":) would be another finish-args to flatpak-builder.
+manifest_permissions() {
+    awk '$0 == "finish-args:" { on = 1; next }
+        /^finish-args:/ { print "?" $0; next }
+        /^[^ #]/ && $0 !~ /^[a-z][a-z0-9-]*:( |$)/ { print "?" $0; on = 0; next }
+        on && /^[^ #]/ { on = 0 }
+        on && /^ *#/ { next }
+        on && /^ *- / { sub(/^ *- /, ""); print; next }
+        on && NF { print "?" $0 }' "$1" | LC_ALL=C sort
+}
+
+# metadata_permissions < METADATA: what a Flatpak metadata file grants, as the finish-args that make it, sorted. [Application],
+# [Build] and [Extension ...] grant nothing; every other line (an unknown key or section, a comment, a key with spaces around
+# it) is listed with a ? in front, so that it matches no allowlist entry: what this does not understand, it refuses. GKeyFile,
+# which flatpak reads it with, skips white space at the start of a line, so an indented line is refused in every section: an
+# indented header would open a section that this would take for part of the one before.
+metadata_permissions() {
+    awk 'BEGIN { c["shared"] = "--share="; c["sockets"] = "--socket="; c["devices"] = "--device="; c["features"] = "--allow="; c["filesystems"] = "--filesystem=" }
+        NF == 0 { next }
+        /^[^A-Za-z0-9_#[]/ { print "?" $0; next }
+        /^\[/ { if ($0 !~ /^\[[^][]+\]$/) { print "?" $0; next } sec = substr($0, 2, length($0) - 2); next }
+        sec == "Application" || sec == "Build" || sec ~ /^Extension / { next }
+        {
+            k = $0; sub(/=.*/, "", k)
+            v = $0; sub(/^[^=]*=/, "", v)
+            if (sec == "Context" && (k in c)) { n = split(v, a, ";"); for (i = 1; i <= n; i++) if (a[i] != "") print c[k] a[i]; next }
+            if (sec == "Session Bus Policy" && v ~ /^(see|talk|own)$/) { print "--" v "-name=" k; next }
+            if (sec == "System Bus Policy" && v ~ /^(see|talk|own)$/) { print "--system-" v "-name=" k; next }
+            if (sec == "Environment" && k != "") { print "--env=" k "=" v; next }
+            print "?[" sec "] " $0
+        }' | LC_ALL=C sort
+}
+
+# check_commit_permissions REPO REF ALLOWLIST: /metadata of the commit and its xa.metadata key (what a client reads before it
+# installs) grant exactly what the allowlist lists, or exit 2.
+check_commit_permissions() {
+    ccp_want=$(allowed_permissions "$3")
+    ccp_file=$(ostree --repo="$1" cat "$2" /metadata) || die 2 "$1: $2 has no /metadata"
+    ccp_xa=$(ostree --repo="$1" show --print-metadata-key=xa.metadata "$2") || die 2 "$1: $2 has no xa.metadata"
+    # xa.metadata is printed as a GVariant string: quotes around it and \n for a line break. Any other escape is not understood.
+    ccp_xa=$(printf '%s\n' "$ccp_xa" | sed -e "s/^'//" -e "s/'\$//" -e 's/\\n/\n/g')
+    case $ccp_xa in *\\*) die 2 "$1: xa.metadata of $2 has an escape this check does not understand" ;; esac
+    for ccp_text in "$ccp_file" "$ccp_xa"; do
+        ccp_got=$(printf '%s\n' "$ccp_text" | metadata_permissions)
+        [ "$ccp_got" = "$ccp_want" ] || die 2 "$1: the permissions of $2 are not the allowlist's, differing: $(printf '%s\n%s\n' "$ccp_want" "$ccp_got" | LC_ALL=C sort | uniq -u | tr '\n' ' ')"
+    done
 }
 
 # ---- git remote -----------------------------------------------------------------------------------------------
@@ -226,6 +316,14 @@ gh_wait_release() {
         waited=$((waited + ${RELEASE_POLL:-3}))
     done
 }
+# gh_ci_run SHA: id, status and conclusion ("-" while there is none) of the newest run of ci.yml that is the push of SHA to main,
+# tab separated; nothing when there is none. The query filters on the same fields, but a run counts only if it says them itself:
+# a pull request run of the same commit is not the push to main.
+gh_ci_run() {
+    is_hex "$1" 40 || die 1 "gh_ci_run: $1 is not a commit"
+    gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$1&event=push&branch=main&per_page=100" \
+        --jq '[.workflow_runs[] | select(.head_sha == "'"$1"'" and .event == "push" and .head_branch == "main" and .path == ".github/workflows/ci.yml")] | sort_by(.id) | last // empty | [.id, .status, (.conclusion // "-")] | @tsv'
+}
 # gh_assets ID: asset id, name, size, state, digest, tab separated.
 gh_assets() {
     gh api --paginate "repos/$GH_REPO/releases/$1/assets?per_page=100" --jq '.[] | [.id, .name, .size, .state, .digest] | @tsv'
@@ -243,6 +341,12 @@ gh_upload() {
     t=$1
     shift
     gh release upload "$t" "$@" --clobber
+}
+# gh_attest_verify FILE SOURCE_DIGEST SOURCE_REF: FILE has a build attestation of this repository, made by release.yml at that commit and
+# ref (the commit and ref of the run that attested it: the tag for a tag push, main for a manual run). --cert-identity is an exact
+# match of the signing workflow and its ref; --signer-workflow would be a prefix match.
+gh_attest_verify() {
+    gh attestation verify "$1" --repo "$GH_REPO" --cert-identity "https://github.com/$GH_REPO/.github/workflows/release.yml@$3" --source-digest "$2" --source-ref "$3"
 }
 gh_delete_asset() { gh api -X DELETE "repos/$GH_REPO/releases/assets/$1"; }
 gh_delete_release() { gh api -X DELETE "repos/$GH_REPO/releases/$1"; }

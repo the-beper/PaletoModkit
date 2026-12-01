@@ -9,7 +9,7 @@
 #       job that does not check the submodule out, it only reads the scripts)
 # Environment: GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA (the event), GH_TOKEN and GH_REPO (the gh calls),
 # BOOTSTRAP=true (the first publication, when gh-pages does not exist yet), REMOTE, RELEASE_CONF.
-# The rules (tag format, versions in the manifests, submodule, pins, no downgrade) are in docs/release.md.
+# The rules (tag format, versions in the manifests, submodule, pins, runtime branch, sandbox permissions, no downgrade) are in docs/release.md.
 # Exit codes: see release-lib.sh.
 set -eu
 # shellcheck source=/dev/null
@@ -78,6 +78,10 @@ fi
 conf_hex FLATPAK_KEY_FPR 40 > /dev/null
 for k in APPIMAGETOOL_SHA256 APPIMAGE_RUNTIME_SHA256 SDK_COMMIT RUST_EXT_COMMIT DOTNET_EXT_COMMIT; do conf_hex $k 64 > /dev/null; done
 conf FLATPAK_IMAGE | grep -Eq '@sha256:[0-9a-f]{64}$' || die 2 "FLATPAK_IMAGE in $RELEASE_CONF is not pinned by digest"
+check_runtime_pins "build/$APP_ID.yml"
+[ -f build/flatpak-permissions.txt ] || die 2 "build/flatpak-permissions.txt is missing"
+[ "$(manifest_permissions "build/$APP_ID.yml")" = "$(allowed_permissions build/flatpak-permissions.txt)" ] ||
+    die 2 "the finish-args of build/$APP_ID.yml are not the ones of build/flatpak-permissions.txt (change both in one pull request)"
 for k in APPIMAGETOOL_URL APPIMAGE_RUNTIME_URL SITE_URL GITHUB_REPO CODEWALKER_URL RELEASE_FILES; do
     [ -n "$(conf $k)" ] || die 2 "$k is empty in $RELEASE_CONF"
 done

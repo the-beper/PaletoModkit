@@ -29,12 +29,16 @@ EXPORT_REPO=${EXPORT_REPO:-0}
 BUNDLE_FILE=PaletoModkit-x86_64.flatpak
 
 [ -z "${GPG_KEY_ID:-}" ] && [ -z "${GNUPGHOME:-}" ] || die 1 "GPG_KEY_ID or GNUPGHOME is set: the build is unsigned and never sees a key (see build/flatpak-sign.sh)"
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)
+[ -n "$VERSION" ] || die 1 "no version in $ROOT/Cargo.toml"
 ID=$(conf APP_ID)
 IMAGE=$(conf FLATPAK_IMAGE)
 SDK_COMMIT=$(conf SDK_COMMIT)
 RUST_EXT_COMMIT=$(conf RUST_EXT_COMMIT)
 DOTNET_EXT_COMMIT=$(conf DOTNET_EXT_COMMIT)
 [ -n "$IMAGE" ] || die 2 "FLATPAK_IMAGE is empty in $RELEASE_CONF"
+RUNTIME=$(conf_runtime)
+check_runtime_pins "$ROOT/build/$ID.yml"
 for p in SDK_COMMIT RUST_EXT_COMMIT DOTNET_EXT_COMMIT; do
     eval "v=\$$p"
     if [ -n "$v" ]; then
@@ -81,12 +85,12 @@ git config --global --add safe.directory /src/third_party/codewalker
 mkdir -p /work/flatpak
 export FLATPAK_SYSTEM_DIR=/work/flatpak
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-SDK=org.freedesktop.Sdk//26.08
-RUST=org.freedesktop.Sdk.Extension.rust-stable//26.08
-DOTNET=org.freedesktop.Sdk.Extension.dotnet10//26.08
+SDK=org.freedesktop.Sdk//$FLATPAK_RUNTIME
+RUST=org.freedesktop.Sdk.Extension.rust-stable//$FLATPAK_RUNTIME
+DOTNET=org.freedesktop.Sdk.Extension.dotnet10//$FLATPAK_RUNTIME
 # The app's runtime: the image had it, this installation must get it too (its commit is recorded, not pinned:
 # nothing of it goes into the app).
-PLATFORM=org.freedesktop.Platform//26.08
+PLATFORM=org.freedesktop.Platform//$FLATPAK_RUNTIME
 flatpak install -y --noninteractive flathub "$SDK" "$RUST" "$DOTNET" "$PLATFORM"
 # The build tools at the commits in release.conf, checked, not trusted.
 pin() {
@@ -98,6 +102,9 @@ pin "$RUST" "$RUST_EXT_COMMIT"
 pin "$DOTNET" "$DOTNET_EXT_COMMIT"
 ./build/flatpak-nuget-sources.sh
 flatpak-builder --jobs="${JOBS:-$(nproc)}" --repo=/work/repo --disable-rofiles-fuse --force-clean --default-branch=master --arch=x86_64 --state-dir=/work/state /work/build build/io.github.the_beper.PaletoModkit.yml
+# In the finished build, as /app, on the Platform the app runs on (not the SDK, which has more libraries). The script
+# comes on stdin: the sandbox does not see /src.
+flatpak build --runtime /work/build sh -s /app "$APP_VERSION" < build/smoke-test.sh
 flatpak build-update-repo --generate-static-deltas --prune --prune-depth=3 /work/repo
 {
     echo "sdk_commit=$(flatpak info --show-commit "$SDK")"
@@ -115,7 +122,7 @@ run_container() {
     choose_engine
     # shellcheck disable=SC2086
     set -- run --rm $PRIV ${CPUS:+--cpus=$CPUS -e JOBS=$CPUS} -e SDK_COMMIT -e RUST_EXT_COMMIT -e DOTNET_EXT_COMMIT \
-        -e "BUNDLE=$BUNDLE" -e "BUNDLE_FILE=$BUNDLE_FILE" -e "APP_ID=$ID" --security-opt label=disable \
+        -e "APP_VERSION=$VERSION" -e "FLATPAK_RUNTIME=$RUNTIME" -e "BUNDLE=$BUNDLE" -e "BUNDLE_FILE=$BUNDLE_FILE" -e "APP_ID=$ID" --security-opt label=disable \
         -v "$ROOT":/src -v "$WORK":/work -w /src "$IMAGE" sh -c "$(container_script)"
     "$ENGINE" "$@"
 }
@@ -135,7 +142,7 @@ if [ "$EXPORT_REPO" = 1 ]; then
     tar -C "$WORK" --owner=0 --group=0 --numeric-owner -cf "$OUT/flatpak-unsigned-repo.tar" repo
     {
         echo "format=1"
-        echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
+        echo "version=$VERSION"
         echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
         echo "image=$IMAGE"
         cat "$WORK/build-info.txt"

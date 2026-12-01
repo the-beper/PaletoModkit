@@ -1,0 +1,20 @@
+# The sandbox permissions of the Flatpak: the finish-args of the manifest and the [Context] and bus policies of the built app must be exactly these (release-validate.sh, build/tests/release-pins-test.sh in CI, release-verify.sh). Change this file and the manifest in the same pull request.
+# Display and GPU: the egui window on Wayland, with X11 only where there is no Wayland session (fallback-x11, like the AppImage, which supports X11 sessions), and DRI for the GPU
+--device=dri
+--share=ipc
+--socket=fallback-x11
+--socket=wayland
+# Sound: playing the game's audio containers (.awc) in the preview talks to the PulseAudio or PipeWire server (crates/gui/src/audio.rs); without it the preview cannot play
+--socket=pulseaudio
+# Downloads only, all pinned by URL and SHA-256 in the code: CodeWalker's magic.dat (raw.githubusercontent.com) for the converter, and the Winetricks script and the .NET Framework 4.0/4.8 installers (download.microsoft.com, visualstudio.microsoft.com) for the prefix. The app only downloads from these hosts
+--share=network
+# Steam and the game: the app reads the Steam libraries (libraryfolders.vdf), the GTA V Enhanced install, and writes to its compatdata prefix (Proton, .NET, crash logs). A Steam library elsewhere is not visible; the app then shows a `flatpak override --filesystem=` hint. Steam installed as a Flatpak is not reachable here (Flathub does not allow another app's data folder): its users grant `~/.var/app/com.valvesoftware.Steam/data/Steam` with `flatpak override --filesystem=`
+--filesystem=~/.local/share/Steam
+--filesystem=~/.steam:ro
+# Common place for a game library kept outside Steam
+--filesystem=~/Games
+# Removable and secondary disks where a game library may be mounted
+--filesystem=/media
+--filesystem=/mnt
+--filesystem=/run/media
+# Not granted. Prefix tweaks runs Proton's Wine on the host (flatpak-spawn --host), which the sandbox cannot run (32-bit processes): the app asks the user to allow it with `flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.the_beper.PaletoModkit` and does not offer the tweak until then. So there is no --talk-name here, and the built metadata has no [Session Bus Policy]

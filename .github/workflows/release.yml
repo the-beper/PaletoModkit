@@ -11,17 +11,23 @@ name: Release
 # flatpak, git or network), then signs the new commits and the summary in a keyring in memory (nothing is built or generated
 # there, and no static deltas) and removes it. `finish-flatpak` verifies the signed repository like a client does, makes the
 # static delta from the published head and tries it, and makes the bundle, on a machine that never held the key. Only
-# `publish` can write (the draft release, then gh-pages through a credential helper, then the release). The rules are
-# in docs/release.md, the scripts in build/release-*.sh and flatpak-sign.sh, simulated by
+# `publish` can write (the draft release, then gh-pages through a credential helper, then the release). `ci-gate` waits, with a
+# read-only token, for the green CI run of the tagged commit, so nothing is signed or published for a commit CI did not pass.
+# `attest` has no secret and no environment and cannot write to the repository (id-token and attestations only): it checks the
+# release files against the pinned records, with no ostree or gpg, and signs one build attestation whose subjects are those files. `publish` verifies them
+# with `gh attestation verify` before it makes anything public.
+# The rules are in docs/release.md, the scripts in build/release-*.sh and flatpak-sign.sh, simulated by
 # build/tests/release-sim.sh.
 #
 #   validate -> build-linux  \
-#            -> build-flatpak -> verify -> prepare-flatpak -> check-flatpak -> sign-flatpak -> finish-flatpak -> publish
+#            -> build-flatpak -> verify -> prepare-flatpak -> check-flatpak -> sign-flatpak -> finish-flatpak -> attest -> publish
 #            -> check-signing-env -----^ (also needed by check-flatpak and sign-flatpak; finish-flatpak also needs verify and check-flatpak)
+#            -> ci-gate ----------------------------------------------------^ (also needed by publish; attest also needs verify, publish also needs verify and finish-flatpak)
 #            (-> build-windows: slot for M2, below)
 #
 # Jobs that may have a skipped ancestor (build-linux is skipped in publish-flatpak mode) say so with an explicit
-# condition: `!cancelled()` and the results they need. Without it GitHub skips them as well.
+# condition: `!cancelled()` and the results they need. Without it GitHub skips them as well. `attest` is skipped in publish-flatpak
+# mode, which uploads no release file, and `publish` accepts that.
 #
 # Dispatch: tag = an existing release tag; mode = build-only (builds and verifies, publishes nothing, the
 # default), release, or publish-flatpak (only gh-pages, for a release that is published already).
@@ -162,7 +168,8 @@ jobs:
 
   # build-windows (milestone M2): needs validate, runs-on windows-2025, permissions contents: read, checkout of the
   # validated commit with persist-credentials: false, uploads windows-dist-<commit>. To switch it on: add it to
-  # `verify.needs`, add `release-verify.sh --windows DIR`, and its files to RELEASE_FILES in build/release.conf.
+  # `verify.needs`, add `release-verify.sh --windows DIR`, its files to RELEASE_FILES in build/release.conf, and the
+  # windows-dist download and its hashes to `attest` (release-verify.sh files).
 
   verify:
     needs: [validate, build-linux, build-flatpak]
@@ -235,6 +242,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: build/release-check-env.sh
+
+  # Waits (read-only token, in parallel with the builds) for the CI run of the tagged commit: the push to main, in ci.yml, must end
+  # in success. A tag push waits up to 30 minutes, since the tag can come seconds after the commit. A manual run of mode `release`
+  # looks once (the commit is old, so its run exists or never will), and `publish-flatpak` repairs an old tag whose CI run may be
+  # gone, so it skips the check. sign-flatpak and publish need this job, and build-only has no use for it.
+  ci-gate:
+    needs: validate
+    if: ${{ needs.validate.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read # the checkout of the tagged commit
+      actions: read # the runs of ci.yml
+    env:
+      COMMIT: ${{ needs.validate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: Check the checkout is the validated commit
+        run: build/release-validate.sh --check-head "$COMMIT" --no-submodule
+      - name: Wait for the CI run of the commit
+        if: ${{ env.MODE == 'release' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_WAIT: ${{ github.event_name == 'push' && '1800' || '0' }}
+        run: build/release-ci-gate.sh --commit "$COMMIT"
 
   # Reads the build output and gh-pages, makes the new commits (unsigned) and the summary. No secret, no
   # environment, read-only token: this is where untrusted data is parsed, on a machine that never sees the key.
@@ -362,8 +398,8 @@ jobs:
           retention-days: 14
 
   sign-flatpak:
-    needs: [validate, check-signing-env, prepare-flatpak, check-flatpak]
-    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.check-signing-env.result == 'success' && needs.check-flatpak.result == 'success' }}
+    needs: [validate, check-signing-env, ci-gate, prepare-flatpak, check-flatpak]
+    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.check-signing-env.result == 'success' && needs.ci-gate.result == 'success' && needs.check-flatpak.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The key is a secret of this environment only: configure required reviewers and the deployment branches and
@@ -467,13 +503,61 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish:
+  # Signs a build attestation (Sigstore, through actions/attest) for every file that the release uploads: the Linux files and the
+  # Flatpak bundle. They are first checked against the records that verify and finish-flatpak pinned (release-verify.sh files: hashes
+  # only, nothing is unpacked or run), so the attestation covers the files that were verified. No secret, no environment, no ostree.
+  # With `id-token: write` the job can sign as this workflow: keep anything else out of it. publish-flatpak uploads no file, so
+  # the job does not run there.
+  attest:
     needs: [validate, verify, finish-flatpak]
-    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.verify.result == 'success' && needs.finish-flatpak.result == 'success' }}
+    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.validate.outputs.build_linux == 'true' && needs.verify.result == 'success' && needs.finish-flatpak.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # the checkout of the tagged commit
+      id-token: write # the OIDC token that the Sigstore certificate is requested with
+      attestations: write # stores the attestations
+    env:
+      COMMIT: ${{ needs.validate.outputs.commit }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+      SIGNED_SHA256: ${{ needs.finish-flatpak.outputs.signed_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: Check the checkout is the validated commit
+        run: build/release-validate.sh --check-head "$COMMIT" --no-submodule
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist-${{ needs.validate.outputs.commit }}
+          path: in
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-${{ needs.validate.outputs.commit }}
+          path: in
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flatpak-signed-${{ needs.validate.outputs.commit }}
+          path: in
+      # attest_count is 0 when the signing job skipped the tag: the release is published already, with the attestations of its first run.
+      - name: Check the release files against the pinned records
+        id: files
+        run: build/release-verify.sh files --tag "$TAG" --commit "$COMMIT" --in in --out attest
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: ${{ steps.files.outputs.attest_count != '0' }}
+        with:
+          subject-path: attest/*
+
+  publish:
+    needs: [validate, verify, ci-gate, attest, finish-flatpak]
+    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.verify.result == 'success' && needs.ci-gate.result == 'success' && (needs.attest.result == 'success' || needs.validate.outputs.build_linux == 'false') && needs.finish-flatpak.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write # the only job that writes: the draft release, gh-pages (git push) and the release itself
+      attestations: read # gh attestation verify, before the release is made public
     # One publication at a time, none cancelled while running. GitHub keeps only ONE pending run per group: when a
     # third run queues while one is publishing and another is waiting, the waiting one is cancelled (its release
     # stays a draft, gh-pages untouched). Re-run it after the others have finished (docs/release.md).

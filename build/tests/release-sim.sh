@@ -66,7 +66,8 @@ FLATPAK_BRANCH=master
 SITE_URL=file://$LIVE/site
 GITHUB_REPO=sim/paleto
 FLATPAK_KEY_FPR=$FPR_K
-FLATPAK_IMAGE=example.invalid/image:1@sha256:$(printf 'a%.0s' $(seq 64))
+FLATPAK_RUNTIME=26.08
+FLATPAK_IMAGE=example.invalid/image:freedesktop-26.08@sha256:$(printf 'a%.0s' $(seq 64))
 SDK_COMMIT=$(printf 'b%.0s' $(seq 64))
 RUST_EXT_COMMIT=$(printf 'c%.0s' $(seq 64))
 DOTNET_EXT_COMMIT=$(printf 'd%.0s' $(seq 64))
@@ -95,9 +96,14 @@ HOOK
 #!/bin/sh
 [ ! -e "$LIVE/nodeploy" ] || exit 0
 git rev-parse -q --verify refs/heads/gh-pages > /dev/null || exit 0
+# A stale file: the named file of repo/ keeps the bytes it had (a CDN that still serves an older summary).
+stale=""
+[ ! -e "$LIVE/stale" ] || stale=\$(cat "$LIVE/stale")
+if [ -n "\$stale" ] && [ -f "$LIVE/site/repo/\$stale" ]; then cp "$LIVE/site/repo/\$stale" "$LIVE/stale-keep"; else stale=""; fi
 rm -rf "$LIVE/site"
 mkdir -p "$LIVE/site"
 git archive refs/heads/gh-pages | tar -x -C "$LIVE/site"
+[ -z "\$stale" ] || cp "$LIVE/stale-keep" "$LIVE/site/repo/\$stale"
 HOOK
     chmod +x "$LIVE/origin.git/hooks/pre-receive" "$LIVE/origin.git/hooks/post-receive"
 }
@@ -148,6 +154,8 @@ job_validate() { # RUN TAG MODE [EVENT]
         sha=$(git -C "$d/src" rev-parse origin/main)
         ref=refs/heads/main
     fi
+    echo "$sha" > "$d/gh-sha"
+    echo "$ref" > "$d/gh-ref"
     : > "$d/validate.out"
     run "$d/validate.log" in_dir "$d/src" env GITHUB_OUTPUT="$d/validate.out" GITHUB_SHA="$sha" GITHUB_REF="$ref" BOOTSTRAP="$BOOTSTRAP" \
         sh build/release-validate.sh --tag "$2" --mode "$3" --event "$event"
@@ -268,29 +276,57 @@ job_finish() {
         sh build/flatpak-sign.sh --finish $sign_args --manifest "$m" --in "$d/signres" --checked "$d/checked" --work "$ft/finwork" --out "$d/signed"
 }
 
-# signing_jobs RUN: prepare, check, sign and finish in order, stopping at the first that fails (SIGN_FAIL names it); sign.log has all their logs
+# signing_jobs RUN: prepare, check, sign, finish and attest in order, stopping at the first that fails (SIGN_FAIL names it); sign.log has the logs of the first four
 SIGN_FAIL=""
 signing_jobs() {
     SIGN_FAIL=""
     rm -f "$LIVE/runs/$1"/sign-*.log
-    for j in prepare check sign finish; do
+    for j in prepare check sign finish attest; do
         "job_$j" "$1"
         [ "$RC" = 0 ] || { SIGN_FAIL=$j; break; }
     done
     cat "$LIVE/runs/$1"/sign-prepare.log "$LIVE/runs/$1"/sign-check.log "$LIVE/runs/$1"/sign-unpack.log "$LIVE/runs/$1"/sign-sign.log "$LIVE/runs/$1"/sign-finish.log > "$LIVE/runs/$1/sign.log" 2> /dev/null || true
 }
 
+# stage_in RUN DIR: the artifacts of the earlier jobs in one folder, as the attest and publish jobs download them
+stage_in() {
+    d=$LIVE/runs/$1
+    rm -rf "$2"
+    mkdir -p "$2"
+    [ ! -d "$d/linux" ] || cp "$d"/linux/PaletoModkit-x86_64.* "$2/"
+    cp "$d/verified/release-manifest.txt" "$2/"
+    cp "$d"/signed/* "$2/"
+}
+
+# job_attest RUN: the files that the records pin, checked and then signed (a line of the stub per file, as the action would sign them).
+# ATTEST_NONE=1 signs nothing, ATTEST_DROP=NAME leaves that file out, ATTEST_REF=REF signs for another ref than the run's.
+job_attest() {
+    d=$LIVE/runs/$1
+    RC=0
+    [ "$(kv "$d/validate.out" build_linux)" = true ] || return 0
+    rm -rf "$d/attest"
+    stage_in "$1" "$d/in-attest"
+    : > "$d/attest.gho"
+    run "$d/attest.log" in_dir "$d/build" env RUNNER_TEMP="$SIM/rt/$1" MANIFEST_SHA256="$(kv "$d/verify.gho" manifest_sha256)" SIGNED_SHA256="$(kv "$d/finish.gho" signed_sha256)" GITHUB_OUTPUT="$d/attest.gho" \
+        sh build/release-verify.sh files --tag "$(kv "$d/validate.out" tag)" --commit "$(kv "$d/validate.out" commit)" --in "$d/in-attest" --out "$d/attest"
+    [ "$RC" = 0 ] || return 0
+    [ -z "${ATTEST_NONE:-}" ] || return 0
+    [ "$(kv "$d/attest.gho" attest_count)" = "$(find "$d/attest" -type f | wc -l)" ] || { RC=1; echo "attest_count is not the number of files" >> "$d/attest.log"; return 0; }
+    for f in "$d"/attest/*; do
+        [ -f "$f" ] || continue
+        [ "$(basename "$f")" != "${ATTEST_DROP:-}" ] || continue
+        echo "$(sha256sum "$f" | cut -d' ' -f1) $(cat "$d/gh-sha") ${ATTEST_REF:-$(cat "$d/gh-ref")}" >> "$GH_STUB_DIR/attestations"
+    done
+}
+
 job_publish() { # RUN MODE
     d=$LIVE/runs/$1
     mode=${2:-release}
-    rm -rf "$d/in"
-    mkdir -p "$d/in"
-    [ ! -d "$d/linux" ] || cp "$d"/linux/PaletoModkit-x86_64.* "$d/in/"
-    cp "$d/verified/release-manifest.txt" "$d/in/"
-    cp "$d"/signed/* "$d/in/"
+    stage_in "$1" "$d/in"
     boot=""
     [ "$BOOTSTRAP" != true ] || boot=--bootstrap
-    run "$d/publish.log" in_dir "$d/build" env RUNNER_TEMP="$SIM/rt/$1" MANIFEST_SHA256="$(kv "$d/verify.gho" manifest_sha256)" SIGNED_SHA256="$(kv "$d/finish.gho" signed_sha256)" PAGES_WAIT=3 PAGES_POLL=1 RELEASE_WAIT=6 RELEASE_POLL=1 GITHUB_RUN_ID="$1" GITHUB_RUN_ATTEMPT=1 \
+    run "$d/publish.log" in_dir "$d/build" env RUNNER_TEMP="$SIM/rt/$1" MANIFEST_SHA256="$(kv "$d/verify.gho" manifest_sha256)" SIGNED_SHA256="$(kv "$d/finish.gho" signed_sha256)" PAGES_WAIT=3 PAGES_POLL=1 ATTEST_POLL=0 RELEASE_WAIT=6 RELEASE_POLL=1 GITHUB_RUN_ID="$1" GITHUB_RUN_ATTEMPT=1 \
+        GITHUB_SHA="$(cat "$d/gh-sha")" GITHUB_REF="$(cat "$d/gh-ref")" \
         sh build/release-publish.sh --mode "$mode" --tag "$(kv "$d/validate.out" tag)" --commit "$(kv "$d/validate.out" commit)" --in "$d/in" $boot
 }
 
@@ -584,7 +620,7 @@ printf 'sdk_commit=1\napp_commit=%s\n' "$(ostree --repo="$work/repo" rev-parse a
 echo bundle > "$work/PaletoModkit-x86_64.flatpak"
 ENGINE
     chmod +x "$SIM/fakeeng/podman"
-    fx_unsigned_repo "$SIM/fakerepo" "$w/build/$APP_ID.metainfo.xml" "$APP_ID"
+    fx_unsigned_repo "$SIM/fakerepo" "$w/build/$APP_ID.metainfo.xml" "$APP_ID" "$w/build/release.conf"
     FAKE_LOG=$SIM/engine.log
     FAKE_REPO=$SIM/fakerepo
     export FAKE_LOG FAKE_REPO
@@ -605,6 +641,9 @@ ENGINE
     assert_log "$SIM/engine.log" "--privileged"
     assert_log "$SIM/engine.log" "@sha256:"
     assert_log "$SIM/engine.log" "export FLATPAK_SYSTEM_DIR=/work/flatpak"
+    # the smoke test runs in the finished build, on the Platform, with the version of Cargo.toml
+    assert_log "$SIM/engine.log" "flatpak build --runtime /work/build sh -s /app \"\$APP_VERSION\" < build/smoke-test.sh"
+    assert_log "$SIM/engine.log" "APP_VERSION=$(kv "$SIM/bfout/flatpak-build.txt" version)"
     if grep -q -i 'gnupg\|GPG' "$SIM/engine.log"; then fail "the container was given something about GPG"; fi
     # what a release verify makes of the exported repository
     run "$SIM/bf.log" in_dir "$w" sh build/release-verify.sh builds --tag v1.5.1 --commit "$(git -C "$w" rev-parse HEAD)" --flatpak "$SIM/bfout" --out "$SIM/bfverified"
@@ -2311,6 +2350,41 @@ sc_lib_checks() {
     assert_eq "cmp rc.10 over rc.9" 1 "$(cmp_of v2.0.0-rc.10 v2.0.0-rc.9)"
     assert_eq "cmp release over rc" 1 "$(cmp_of v2.0.0 v2.0.0-rc.1)"
     assert_eq "cmp rc below release" -1 "$(cmp_of v2.0.0-rc.1 v2.0.0)"
+    # what a metadata file grants, as the finish-args that make it: the metadata flatpak wrote for the real build is the allowlist
+    real='[Application]\nname=x\ncommand=y\n\n[Context]\nshared=ipc;network;\nsockets=fallback-x11;pulseaudio;wayland;\ndevices=dri;\nfilesystems=/media;/mnt;/run/media;~/Games;~/.local/share/Steam;~/.steam:ro;\n\n[Extension x.Debug]\ndirectory=lib/debug\nautodelete=true\n\n[Build]\nbuilt-extensions=x.Debug;'
+    perms() { printf '%b\n' "$1" | lib_run metadata_permissions | tr '\n' ' '; }
+    assert_eq "the metadata of the real build maps to the allowlist" "$(lib_run "allowed_permissions $PKG/flatpak-permissions.txt" | tr '\n' ' ')" "$(perms "$real")"
+    assert_eq "a bus policy" "--talk-name=org.freedesktop.Flatpak " "$(perms '[Session Bus Policy]\norg.freedesktop.Flatpak=talk')"
+    assert_eq "a system bus policy" "--system-own-name=org.x " "$(perms '[System Bus Policy]\norg.x=own')"
+    assert_eq "an environment variable" "--env=A=b " "$(perms '[Environment]\nA=b')"
+    assert_eq "a negation matches no entry" "--socket=!x11 " "$(perms '[Context]\nsockets=!x11;')"
+    assert_eq "a key with spaces is refused" "?[Context] sockets = x11; " "$(perms '[Context]\nsockets = x11;')"
+    assert_eq "a comment is refused" "?[Context] # x " "$(perms '[Context]\n# x')"
+    assert_eq "persistent is refused" "?[Context] persistent=.ssh; " "$(perms '[Context]\npersistent=.ssh;')"
+    assert_eq "an unknown section is refused" "?[Policy Wayland] a=b " "$(perms '[Policy Wayland]\na=b')"
+    assert_eq "a bus level none is refused" "?[Session Bus Policy] org.x=none " "$(perms '[Session Bus Policy]\norg.x=none')"
+    # GKeyFile, which flatpak reads metadata with, skips the white space at the start of a line: an indented header in a
+    # section that grants nothing still opens that section for flatpak
+    assert_eq "an indented header is refused" "? [Context] " "$(perms '[Build]\nbuilt-extensions=x;\n [Context]\nfilesystems=host;')"
+    assert_eq "a header indented with a tab is refused" "$(printf '?\t[Context] ')" "$(perms '[Extension x]\ndirectory=y\n\t[Context]\nsockets=x11;')"
+    assert_eq "an indented key is refused" "? sockets=x11; " "$(perms '[Application]\nname=x\n sockets=x11;')"
+    assert_eq "a header with more after it is refused" "?[Build] x " "$(perms '[Build] x')"
+    # check_commit_permissions reads /metadata and xa.metadata of the commit apart: either one alone with a grant is refused
+    ccp() { # NAME CODE TREE-METADATA XA-METADATA (printf %b)
+        r=$SIM/ccp.$1
+        rm -rf "$r" "$r.t"
+        mkdir -p "$r.t"
+        printf '%b\n' "$3" > "$r.t/metadata"
+        ostree --repo="$r" init --mode=archive-z2
+        ostree --repo="$r" commit -b app/x/x86_64/master --tree=dir="$r.t" --add-metadata-string="xa.metadata=$(printf '%b' "$4")" > /dev/null
+        got=0
+        R=$r lib_run 'check_commit_permissions "$R" app/x/x86_64/master "$(dirname "$0")/flatpak-permissions.txt"' > "$r.log" 2>&1 || got=$?
+        assert_eq "permissions of a commit, $1" "$2" "$got"
+    }
+    ccp "both as built" 0 "$real" "$real"
+    ccp "a grant in xa.metadata only" 2 "$real" "$real\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk"
+    ccp "a grant in /metadata only" 2 "$real\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk" "$real"
+    ccp "an escape in xa.metadata" 2 "$real" "$real\n\n[Environment]\nA=\\\\x"
     # the public key file
     cat "$KEYS/K.pub" "$KEYS/A.pub" > "$SIM/two.pub"
     assert_eq "fingerprint of one key" "$FPR_K" "$(lib_run "pubkey_fpr \"$KEYS/K.pub\"")"
@@ -2339,6 +2413,373 @@ sc_check_head() {
     git -C "$x" submodule update -q --init
     run "$LIVE/runs/1/ch4.log" in_dir "$x" sh build/release-validate.sh --check-head "$commit"
     assert_rc "check-head with the submodule" 0
+}
+
+# The runtime branch and the sandbox permissions: the manifest, the allowlist, release.conf and the built metadata say the same
+mut_manifest_runtime() { sed -i "s/^runtime-version: .*/runtime-version: '27.08'/" "$1/build/$APP_ID.yml"; }
+mut_image_tag() { sed -i 's/freedesktop-26.08@/freedesktop-27.08@/' "$1/build/release.conf"; }
+mut_runtime_conf() { sed -i 's/^FLATPAK_RUNTIME=.*/FLATPAK_RUNTIME=27.08/' "$1/build/release.conf"; }
+mut_runtime_bad() { sed -i 's/^FLATPAK_RUNTIME=.*/FLATPAK_RUNTIME=latest/' "$1/build/release.conf"; }
+mut_runtime_empty() { sed -i 's/^FLATPAK_RUNTIME=.*/FLATPAK_RUNTIME=/' "$1/build/release.conf"; }
+mut_runtime_twice() { sed -i "s/^runtime-version: .*/&\nruntime-version: '27.08'/" "$1/build/$APP_ID.yml"; }
+mut_manifest_add() { sed -i 's|^  - --share=network$|&\n  - --filesystem=home|' "$1/build/$APP_ID.yml"; }
+mut_manifest_drop() { sed -i '/^  - --share=network$/d' "$1/build/$APP_ID.yml"; }
+mut_manifest_flow() { printf 'finish-args: ["--filesystem=host"]\n' >> "$1/build/$APP_ID.yml"; }
+mut_manifest_quoted() { sed -i "s|^  - --share=network\$|  - '--share=network'|" "$1/build/$APP_ID.yml"; }
+mut_allowlist_add() { echo '--socket=ssh-auth' >> "$1/build/flatpak-permissions.txt"; }
+mut_allowlist_junk() { echo 'allow everything' >> "$1/build/flatpak-permissions.txt"; }
+mut_allowlist_twice() { echo '--share=network' >> "$1/build/flatpak-permissions.txt"; }
+mut_manifest_comment() { sed -i 's|^  # The reason for each one.*|  # reworded|' "$1/build/$APP_ID.yml"; }
+mutated_fresh() {
+    restore
+    mutated "$@"
+}
+sc_runtime_pins() {
+    mutated_fresh "manifest runtime" v1.6.0 mut_manifest_runtime
+    assert_log "$LIVE/runs/1/validate.log" "runtime-version"
+    mutated_fresh "image tag" v1.6.0 mut_image_tag
+    assert_log "$LIVE/runs/1/validate.log" "freedesktop-26.08"
+    mutated_fresh "runtime in release.conf" v1.6.0 mut_runtime_conf
+    assert_log "$LIVE/runs/1/validate.log" "FLATPAK_RUNTIME"
+    mutated_fresh "runtime that is no branch" v1.6.0 mut_runtime_bad
+    assert_log "$LIVE/runs/1/validate.log" "not a runtime branch"
+    mutated_fresh "empty runtime" v1.6.0 mut_runtime_empty
+    assert_log "$LIVE/runs/1/validate.log" "FLATPAK_RUNTIME is empty"
+    mutated_fresh "two runtime-version lines" v1.6.0 mut_runtime_twice
+    assert_log "$LIVE/runs/1/validate.log" "runtime-version lines"
+}
+sc_permissions_manifest() {
+    mutated_fresh "permission added to the manifest" v1.6.0 mut_manifest_add
+    assert_log "$LIVE/runs/1/validate.log" "flatpak-permissions.txt"
+    mutated_fresh "permission dropped from the manifest" v1.6.0 mut_manifest_drop
+    mutated_fresh "permission added to the allowlist" v1.6.0 mut_allowlist_add
+    mutated_fresh "second finish-args in flow style" v1.6.0 mut_manifest_flow
+    mutated_fresh "quoted entry" v1.6.0 mut_manifest_quoted
+    mutated_fresh "line that is no finish-arg in the allowlist" v1.6.0 mut_allowlist_junk
+    assert_log "$LIVE/runs/1/validate.log" "not a finish-arg"
+    mutated_fresh "entry twice in the allowlist" v1.6.0 mut_allowlist_twice
+    assert_log "$LIVE/runs/1/validate.log" "twice"
+    # a change of a comment is not a change of a permission
+    mutated_fresh "comment of the manifest" v1.6.0 mut_manifest_comment 0
+}
+# the built app is checked against the allowlist, whatever the manifest says
+built_permissions() { # NAME RUN: the pipeline up to verify with the fixture environment as it is
+    pipeline "$2" v1.6.0 release push verify
+    assert_eq "$1: failed job" verify "$PIPE_FAIL"
+    assert_rc "$1: verify" 2
+    assert_log "$LIVE/runs/$2/verify.log" "permissions of"
+    [ ! -f "$LIVE/runs/$2/verified/release-manifest.txt" ] || fail "$1: a manifest was written"
+}
+sc_permissions_built() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    FX_SOCKETS='fallback-x11;pulseaudio;ssh-auth;wayland;'
+    export FX_SOCKETS
+    built_permissions "extra socket" 1
+    FX_SOCKETS='fallback-x11;pulseaudio;'
+    built_permissions "missing socket" 2
+    unset FX_SOCKETS
+    FX_METADATA_EXTRA='[Session Bus Policy]\norg.freedesktop.Flatpak=talk'
+    export FX_METADATA_EXTRA
+    built_permissions "talk name" 3
+    FX_METADATA_EXTRA='[Environment]\nLD_PRELOAD=/tmp/x.so'
+    built_permissions "environment" 4
+    FX_METADATA_EXTRA='[Context]\npersistent=.ssh;'
+    built_permissions "persistent folder" 5
+    FX_METADATA_EXTRA='[Build]\nbuilt-extensions=x;\n [Context]\nfilesystems=host;'
+    built_permissions "indented header" 6
+    unset FX_METADATA_EXTRA
+    pipeline 7 v1.6.0 release push verify
+    assert_eq "no change: failed job" "" "$PIPE_FAIL"
+}
+sc_build_flatpak_runtime() {
+    # the container gets the runtime branch of release.conf, and the script refuses a manifest that names another
+    w=$SIM/bf
+    rm -rf "$w"
+    git clone -q "$REMOTE" "$w"
+    mkdir -p "$SIM/fakeeng"
+    printf '#!/bin/sh\ncase $1 in info) echo true; exit 0 ;; run) echo "$*" > "$FAKE_LOG"; exit 0 ;; *) exit 1 ;; esac\n' > "$SIM/fakeeng/podman"
+    chmod +x "$SIM/fakeeng/podman"
+    FAKE_LOG=$SIM/engine.log
+    export FAKE_LOG
+    # shellcheck disable=SC2329
+    bf() { in_dir "$w" env PATH="$SIM/fakeeng:$PATH" WORK="$SIM/bfwork" OUT="$SIM/bfout" BUNDLE=0 "$@"; }
+    run "$SIM/bf.log" bf sh build/build-flatpak.sh
+    assert_log "$SIM/engine.log" "-e FLATPAK_RUNTIME=26.08"
+    assert_log "$SIM/engine.log" 'org.freedesktop.Sdk//\$FLATPAK_RUNTIME'
+    if grep -q '//26\.' "$SIM/engine.log"; then fail "the container script names a runtime branch"; fi
+    mut_runtime_conf "$w"
+    rm -f "$SIM/engine.log"
+    run "$SIM/bf.log" bf sh build/build-flatpak.sh
+    assert_rc "release.conf at 27.08, the manifest and the image at 26.08" 2
+    [ ! -e "$SIM/engine.log" ] || fail "the container ran with a runtime the manifest does not name"
+    mut_manifest_runtime "$w"
+    mut_image_tag "$w"
+    run "$SIM/bf.log" bf sh build/build-flatpak.sh
+    assert_log "$SIM/engine.log" "-e FLATPAK_RUNTIME=27.08"
+}
+sc_pages_summary() {
+    # the site serves the new release.txt but an older summary (or signature): the draft stays
+    for f in summary summary.sig; do
+        restore
+        commit_release 1.6.0
+        tag_release v1.6.0
+        echo "$f" > "$LIVE/stale"
+        pipeline 1 v1.6.0 release
+        assert_eq "$f: failed job" publish "$PIPE_FAIL"
+        assert_rc "$f: publish" 5
+        assert_log "$LIVE/runs/1/publish.log" "does not serve the summary of v1.6.0"
+        assert_eq "$f: still a draft" true "$(stub_field v1.6.0 draft)"
+        rm "$LIVE/stale"
+        rm -rf "$LIVE/site"
+        mkdir -p "$LIVE/site"
+        git -C "$LIVE/origin.git" archive refs/heads/gh-pages | tar -x -C "$LIVE/site"
+        job_publish 1 release
+        assert_rc "$f: rerun of publish once the site is right" 0
+        assert_eq "$f: draft" false "$(stub_field v1.6.0 draft)"
+    done
+}
+
+# ---- the CI gate: signing and publishing wait for the CI run of the tagged commit -------------------------------------
+
+# ci_run ID STATUS CONCLUSION [SHA EVENT BRANCH PATH]: one run as the API shows it ("-": no conclusion yet)
+ci_run() {
+    c=null
+    [ "$3" = - ] || c="\"$3\""
+    printf '{"id":%s,"status":"%s","conclusion":%s,"head_sha":"%s","event":"%s","head_branch":"%s","path":"%s"}' "$1" "$2" "$c" "${4:-$CI_SHA}" "${5:-push}" "${6:-main}" "${7:-.github/workflows/ci.yml}"
+}
+# ci_answer N RUN...: the Nth answer of the stub to the list of runs (the stub serves them in order, the last one for ever)
+ci_answer() {
+    n=$1
+    shift
+    mkdir -p "$GH_STUB_DIR/ci"
+    printf '{"total_count":%s,"workflow_runs":[%s]}' "$#" "$(printf '%s,' "$@" | sed 's/,$//')" > "$GH_STUB_DIR/ci/$n.json"
+}
+ci_init() {
+    CI_SHA=$(git -C "$LIVE/work" rev-parse HEAD)
+    rm -rf "$GH_STUB_DIR/ci"
+}
+# ci_gate WAIT: the gate for CI_SHA, from the checkout of the project; sets RC
+ci_gate() { run "$SIM/ci-gate.log" in_dir "$LIVE/work" env CI_WAIT="$1" CI_POLL=1 sh build/release-ci-gate.sh --commit "$CI_SHA"; }
+sc_ci_gate_result() {
+    ci_init
+    ci_gate 0
+    assert_rc "no run yet, looked once" 2
+    assert_log "$SIM/ci-gate.log" "no CI run"
+    ci_answer 1 "$(ci_run 11 completed success)"
+    ci_gate 0
+    assert_rc "green" 0
+    assert_log "$SIM/ci-gate.log" "succeeded"
+    for c in failure cancelled skipped timed_out; do
+        ci_answer 1 "$(ci_run 11 completed "$c")"
+        ci_gate 0
+        assert_rc "$c" 3
+        assert_log "$SIM/ci-gate.log" "ended with $c"
+    done
+    ci_answer 1 "$(ci_run 11 completed -)"
+    ci_gate 0
+    assert_rc "completed with no conclusion" 3
+    ci_answer 1 "$(ci_run 11 completed failure)" "$(ci_run 12 completed success)"
+    ci_gate 0
+    assert_rc "an older failure, a newer run that succeeded" 0
+    ci_answer 1 "$(ci_run 11 completed success)" "$(ci_run 12 completed failure)"
+    ci_gate 0
+    assert_rc "an older success, a newer failure" 3
+    ci_answer 1 "$(ci_run 11 completed success)" "$(ci_run 12 in_progress -)"
+    ci_gate 0
+    assert_rc "an older success, a newer run still going" 5
+    run "$SIM/ci-gate.log" in_dir "$LIVE/work" sh build/release-ci-gate.sh --commit abc
+    assert_rc "not a commit" 2
+    run "$SIM/ci-gate.log" in_dir "$LIVE/work" sh build/release-ci-gate.sh
+    assert_rc "no commit" 1
+}
+sc_ci_gate_waiting() {
+    ci_init
+    ci_answer 01
+    ci_answer 02
+    ci_answer 03 "$(ci_run 11 completed success)"
+    ci_gate 10
+    assert_rc "no run, no run, green" 0
+    assert_log "$SIM/ci-gate.log" "waited 1s"
+    ci_init
+    ci_answer 01 "$(ci_run 11 queued -)"
+    ci_answer 02 "$(ci_run 11 in_progress -)"
+    ci_answer 03 "$(ci_run 11 completed success)"
+    ci_gate 10
+    assert_rc "queued, running, green" 0
+    ci_init
+    ci_answer 01 "$(ci_run 11 in_progress -)"
+    ci_answer 02 "$(ci_run 11 completed failure)"
+    ci_gate 10
+    assert_rc "running, red" 3
+    ci_init
+    ci_answer 01
+    ci_gate 2
+    assert_rc "no run until the deadline" 2
+    assert_log "$SIM/ci-gate.log" "after 2s"
+    ci_init
+    ci_answer 01 "$(ci_run 11 in_progress -)"
+    ci_gate 2
+    assert_rc "still running at the deadline" 5
+    assert_log "$SIM/ci-gate.log" "still in_progress"
+}
+sc_ci_gate_malformed() {
+    ci_init
+    mkdir -p "$GH_STUB_DIR/ci"
+    for body in '{}' '{"workflow_runs":5}' '{"workflow_runs":[5]}' '<html>rate limited</html>'; do
+        printf '%s' "$body" > "$GH_STUB_DIR/ci/1.json"
+        ci_gate 0
+        assert_rc "answer $body" 5
+    done
+    ci_answer 1 "$(ci_run '"x1"' completed success)"
+    ci_gate 0
+    assert_rc "an id that is no number" 5
+    assert_log "$SIM/ci-gate.log" "not readable"
+    ci_answer 1 "$(ci_run 11 'in progress!' -)"
+    ci_gate 0
+    assert_rc "a status with other characters" 5
+    ci_answer 1 "$(ci_run 11 completed 'success; rm')"
+    ci_gate 0
+    assert_rc "a conclusion with other characters" 5
+}
+sc_ci_gate_decoys() {
+    ci_init
+    other=$(printf 'e%.0s' $(seq 40))
+    # green runs that are not the push of this commit to main in ci.yml
+    d1=$(ci_run 21 completed success "$other")
+    d2=$(ci_run 22 completed success "" pull_request)
+    d3=$(ci_run 23 completed success "" push side)
+    d4=$(ci_run 24 completed success "" push main .github/workflows/release.yml)
+    d5=$(ci_run 25 completed success "" schedule main)
+    d6=$(ci_run 26 completed success "" workflow_dispatch main)
+    ci_answer 1 "$d1" "$d2" "$d3" "$d4" "$d5" "$d6"
+    ci_gate 1
+    assert_rc "only decoys" 2
+    ci_answer 1 "$(ci_run 11 completed failure)" "$d1" "$d2" "$d3" "$d4" "$d5" "$d6"
+    ci_gate 1
+    assert_rc "the real run failed, newer decoys are green" 3
+    ci_answer 1 "$(ci_run 11 in_progress -)" "$d1" "$d2" "$d3" "$d4" "$d5" "$d6"
+    ci_gate 1
+    assert_rc "the real run is going, newer decoys are green" 5
+    ci_answer 1 "$(ci_run 11 completed success)" "$d1" "$d2"
+    ci_gate 1
+    assert_rc "the real run is green among decoys" 0
+}
+# ---- the attestations: publish makes a release public only for files that the attest job signed ------------------------------
+
+# attest_files RUN: runs `release-verify.sh files` on the artifacts of a run, with the hashes the jobs pinned; sets RC, output in $d/af
+attest_files() {
+    d=$LIVE/runs/$1
+    stage_in "$1" "$d/in-af"
+    rm -rf "$d/af"
+    : > "$d/af.gho"
+    run "$d/af.log" in_dir "$d/build" env MANIFEST_SHA256="${AF_MANIFEST:-$(kv "$d/verify.gho" manifest_sha256)}" SIGNED_SHA256="${AF_SIGNED:-$(kv "$d/finish.gho" signed_sha256)}" GITHUB_OUTPUT="$d/af.gho" \
+        sh build/release-verify.sh files --tag "$(kv "$d/validate.out" tag)" --commit "$(kv "$d/validate.out" commit)" --in "$d/in-af" --out "$d/af"
+}
+
+sc_attest_publish() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    pipeline 1 v1.6.0 release
+    assert_rc "pipeline" 0
+    assert_eq "failed job" "" "$PIPE_FAIL"
+    d=$LIVE/runs/1
+    commit=$(kv "$d/validate.out" commit)
+    assert_eq "files that the attest job copied and signed" 4 "$(find "$d/attest" -type f | wc -l)"
+    assert_eq "attest_count" 4 "$(kv "$d/attest.gho" attest_count)"
+    assert_eq "attestations of this run (the tag commit, the tag)" 4 "$(grep -c " $commit refs/tags/v1.6.0\$" "$GH_STUB_DIR/attestations")"
+    # the call: every file, this repository, release.yml, the commit and ref of the run
+    for f in PaletoModkit-x86_64.tar.gz PaletoModkit-x86_64.AppImage PaletoModkit-x86_64.AppImage.zsync PaletoModkit-x86_64.flatpak; do
+        grep -q "^attestation verify .*/$f --repo $GH_REPO --cert-identity https://github.com/$GH_REPO/.github/workflows/release.yml@refs/tags/v1.6.0 --source-digest $commit --source-ref refs/tags/v1.6.0\$" "$GH_STUB_DIR/log" ||
+            fail "no verification of $f with the expected flags"
+    done
+    grep -q "SHA256SUMS --repo" "$GH_STUB_DIR/log" && fail "SHA256SUMS was verified, it is not attested"
+    # the files of the attest job are the ones that are published
+    for f in "$d"/attest/*; do
+        cmp -s "$f" "$GH_STUB_DIR/rel/$(stub_rel v1.6.0)/assets/$(basename "$f")" || fail "$(basename "$f") published is not the attested file"
+    done
+    return 0
+}
+
+# a manual run builds the tag from main: the attestation is for main's head, which is not the tagged commit
+sc_attest_dispatch() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    commit_release 1.6.1
+    pipeline 1 v1.6.0 release workflow_dispatch
+    assert_rc "pipeline" 0
+    assert_eq "failed job" "" "$PIPE_FAIL"
+    d=$LIVE/runs/1
+    [ "$(cat "$d/gh-sha")" != "$(kv "$d/validate.out" commit)" ] || fail "the run is not on a newer commit than the tag"
+    assert_eq "attestations of this run (main's head, main)" 4 "$(grep -c " $(cat "$d/gh-sha") refs/heads/main\$" "$GH_STUB_DIR/attestations")"
+    assert_eq "published" false "$(stub_field v1.6.0 draft)"
+}
+
+sc_attest_missing() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    before=$(git -C "$LIVE/origin.git" rev-parse gh-pages)
+    # no attestation, one file without, one signed for another ref: publish stops with the draft in place and gh-pages untouched
+    for how in none zsync ref; do
+        case $how in
+            none) ATTEST_NONE=1 ATTEST_DROP="" ATTEST_REF="" ;;
+            zsync) ATTEST_NONE="" ATTEST_DROP=PaletoModkit-x86_64.AppImage.zsync ATTEST_REF="" ;;
+            ref) ATTEST_NONE="" ATTEST_DROP="" ATTEST_REF=refs/heads/other ;;
+        esac
+        : > "$LIVE/stub/attestations"
+        pipeline 1 v1.6.0 release
+        ATTEST_NONE="" ATTEST_DROP="" ATTEST_REF=""
+        assert_eq "$how: failed job" publish "$PIPE_FAIL"
+        assert_rc "$how: publish" 4
+        assert_log "$LIVE/runs/1/publish.log" "no valid build attestation"
+        assert_eq "$how: still a draft" true "$(stub_field v1.6.0 draft)"
+        assert_eq "$how: gh-pages untouched" "$before" "$(git -C "$LIVE/origin.git" rev-parse gh-pages)"
+        [ -n "$(stub_rel v1.6.0)" ] || fail "$how: the draft is gone"
+        [ "$how" != zsync ] || assert_log "$LIVE/runs/1/publish.log" "AppImage.zsync has no valid"
+    done
+    # the attest job run again, then publish again
+    : > "$LIVE/stub/attestations"
+    job_attest 1
+    assert_rc "attest again" 0
+    job_publish 1 release
+    assert_rc "publish again" 0
+    assert_eq "published" false "$(stub_field v1.6.0 draft)"
+    assert_eq "gh-pages tag" v1.6.0 "$(kv "$LIVE/site/release.txt" tag)"
+}
+
+sc_attest_files() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    pipeline 1 v1.6.0 release push sign
+    assert_eq "failed job" "" "$PIPE_FAIL"
+    d=$LIVE/runs/1
+    attest_files 1
+    assert_rc "files" 0
+    assert_eq "attest_count" 4 "$(kv "$d/af.gho" attest_count)"
+    # a file other than the verified build, a record other than the pinned one, no pin at all
+    cp "$d/signed/PaletoModkit-x86_64.flatpak" "$d/bundle.keep"
+    echo tampered >> "$d/signed/PaletoModkit-x86_64.flatpak"
+    attest_files 1
+    assert_rc "a changed bundle" 2
+    assert_log "$d/af.log" "recorded hash"
+    [ ! -d "$d/af" ] || fail "files of a changed bundle were copied"
+    cp "$d/linux/PaletoModkit-x86_64.tar.gz" "$d/tar.keep"
+    echo tampered >> "$d/linux/PaletoModkit-x86_64.tar.gz"
+    attest_files 1
+    assert_rc "a changed tarball" 2
+    cp "$d/tar.keep" "$d/linux/PaletoModkit-x86_64.tar.gz"
+    cp "$d/bundle.keep" "$d/signed/PaletoModkit-x86_64.flatpak"
+    AF_SIGNED=$(printf 'a%.0s' $(seq 64)) attest_files 1
+    assert_rc "a signed record that is not the pinned one" 2
+    assert_log "$d/af.log" "pinned"
+    # the signing job skipped the tag: nothing to attest, and the job output says so
+    cp "$d/signed/flatpak-signed.txt" "$d/signed.keep"
+    sed -i 's/^skip=.*/skip=1/' "$d/signed/flatpak-signed.txt"
+    grep -q '^skip=1$' "$d/signed/flatpak-signed.txt" || echo "skip=1" >> "$d/signed/flatpak-signed.txt"
+    AF_SIGNED=$(sha256sum "$d/signed/flatpak-signed.txt" | cut -d' ' -f1) attest_files 1
+    assert_rc "a skipped tag" 0
+    assert_eq "attest_count of a skipped tag" 0 "$(kv "$d/af.gho" attest_count)"
+    [ -d "$d/af" ] && [ -z "$(ls -A "$d/af")" ] || fail "a skipped tag has no empty folder of files to attest"
 }
 
 # ---- the world, once ----------------------------------------------------------------------------------------------
@@ -2398,7 +2839,8 @@ empty_pin identity_change prerelease main_moved tag_not_on_main build_failure co
 gpg_missing gpg_wrong_key gpg_corrupt tampered_signed interrupted_upload listing_lag interrupted_edit interrupted_push pages_wait rerun_same_tag same_tag_new_content downgrade concurrent
 gh_pages_missing another_writer tag_moved legacy_record publish_flatpak sign_fresh_and_verify
 pages_second_key pages_other_key pages_record_unreadable pages_symlink pages_budget sign_secret_env gpg_two_keys lib_checks check_head pages_key_bytes sign_prepared_checks
-pages_hostile_config sign_hostile_prepared sign_hostile_result signed_deltas sign_pins check_split check_compromised forged_skip replay_pages"
+pages_hostile_config sign_hostile_prepared sign_hostile_result signed_deltas sign_pins check_split check_compromised forged_skip replay_pages
+runtime_pins permissions_manifest permissions_built build_flatpak_runtime pages_summary ci_gate_result ci_gate_waiting ci_gate_malformed ci_gate_decoys attest_publish attest_dispatch attest_missing attest_files"
 if [ "${1:-}" = -l ]; then echo "$SCENARIOS" | tr '\n' ' '; echo; exit 0; fi
 
 FAILFILE=$SIM/fails

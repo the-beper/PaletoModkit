@@ -8,6 +8,13 @@
 # stays a "starter" asset) or "edit" (the publish call fails). The line is removed when it fires.
 # A lag is a file $GH_STUB_DIR/lag holding N: a release created from then on is missing from the next N lists of
 # releases, and one deleted is still in them, like the real list, which is seconds behind.
+# CI runs: the answers to the runs of ci.yml are the files $GH_STUB_DIR/ci/*.json, JSON shaped like the API's, served in name order,
+# one per call, the last one for ever. The query (head_sha, event, branch) is ignored, like a server that does not filter: the
+# caller must not trust it. No file: no runs.
+# Attestations: the lines "SHA256 SOURCE_DIGEST SOURCE_REF" of $GH_STUB_DIR/attestations are the files the attest job signed (the sim
+# writes them). `attestation verify FILE` succeeds only for a file with such a line for the digest and ref it is given, and only with
+# the flags release-publish.sh must pass: --repo is GH_REPO, --cert-identity is release.yml of it at the source ref, --source-digest,
+# --source-ref.
 # The listings run the --jq program of the caller with jq on JSON shaped like the API's.
 set -eu
 
@@ -69,6 +76,13 @@ releases_json() {
     printf ']'
 }
 
+ci_runs_json() {
+    set -- "$GH_STUB_DIR"/ci/*.json
+    [ -f "$1" ] || { printf '{"total_count":0,"workflow_runs":[]}'; return 0; }
+    cat "$1"
+    [ "$#" -le 1 ] || rm -f "$1"
+}
+
 fail_now() { # name: fires a one-shot failure
     [ -f "$GH_STUB_DIR/fail" ] && grep -qx "$1" "$GH_STUB_DIR/fail" || return 1
     grep -vx "$1" "$GH_STUB_DIR/fail" > "$GH_STUB_DIR/fail.new" || true
@@ -97,6 +111,7 @@ api)
     done
     case $METHOD:$PATH_ARG in
         GET:repos/"$GH_REPO"/releases\?*) releases_json | jq -r "$JQ" ;;
+        GET:repos/"$GH_REPO"/actions/workflows/ci.yml/runs\?*) ci_runs_json | jq -r "$JQ" ;;
         GET:repos/"$GH_REPO"/releases/*/assets\?*)
             id=${PATH_ARG#repos/"$GH_REPO"/releases/}
             id=${id%%/*}
@@ -198,5 +213,25 @@ release)
             done ;;
         *) echo "gh stub: unsupported release command $sub" >&2; exit 1 ;;
     esac ;;
+attestation)
+    [ "${2:-}" = verify ] || { echo "gh stub: unsupported attestation command ${2:-}" >&2; exit 1; }
+    shift 2
+    file="" repo="" signer="" digest="" ref=""
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --repo) repo=${2:?}; shift 2 ;;
+            --cert-identity) signer=${2:?}; shift 2 ;;
+            --source-digest) digest=${2:?}; shift 2 ;;
+            --source-ref) ref=${2:?}; shift 2 ;;
+            -*) echo "gh stub: unsupported option $1" >&2; exit 1 ;;
+            *) [ -z "$file" ] || { echo "gh stub: more than one file" >&2; exit 1; }; file=$1; shift ;;
+        esac
+    done
+    [ -f "$file" ] || { echo "gh: no file $file" >&2; exit 1; }
+    [ "$repo" = "$GH_REPO" ] || { echo "gh stub: --repo is '$repo', not $GH_REPO" >&2; exit 1; }
+    [ -n "$digest" ] && [ -n "$ref" ] || { echo "gh stub: --source-digest and --source-ref are needed" >&2; exit 1; }
+    [ "$signer" = "https://github.com/$GH_REPO/.github/workflows/release.yml@$ref" ] || { echo "gh stub: --cert-identity is '$signer'" >&2; exit 1; }
+    grep -qx "$(sha256sum "$file" | cut -d' ' -f1) $digest $ref" "$GH_STUB_DIR/attestations" 2> /dev/null ||
+        { echo "gh: no attestation of $(basename "$file") from $signer at $digest ($ref)" >&2; exit 1; } ;;
 *) echo "gh stub: unsupported command: $*" >&2; exit 1 ;;
 esac

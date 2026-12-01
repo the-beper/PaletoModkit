@@ -9,10 +9,13 @@
 #       publish-flatpak  only Pages, for the highest published release with all its files
 # Environment: GH_TOKEN, GH_REPO (the gh CLI; the token is also handed to git by a credential helper that reads
 # it, never in a URL), REMOTE, RELEASE_WAIT (seconds to wait for the list of releases to show a change, default 60)
-# and RELEASE_POLL (3), PAGES_WAIT (seconds to wait for the site, default 600) and PAGES_POLL (10), PAGES_MB (the
+# and RELEASE_POLL (3), PAGES_WAIT (seconds to wait for the site, default 600) and PAGES_POLL (10), ATTEST_POLL (seconds
+# between the three tries of a build attestation, 10), PAGES_MB (the
 # size budget in MB of the gh-pages commit that is about to be pushed, default 150), GITHUB_RUN_ID
 # and GITHUB_RUN_ATTEMPT (recorded), MANIFEST_SHA256 and SIGNED_SHA256 (the hashes that the jobs verify and finish-flatpak pinned
-# as job outputs: both are needed, exit 2 otherwise). Exit codes: see release-lib.sh (5: the remote is not as it was when signing).
+# as job outputs: both are needed, exit 2 otherwise). In release mode GITHUB_SHA and GITHUB_REF (the commit and ref of the run, as the
+# attest job recorded them) say which attestation each release file must have: no valid one for a file, exit 4 and the draft stays.
+# Exit codes: see release-lib.sh (5: the remote is not as it was when signing).
 set -eu
 { set +x; } 2> /dev/null
 # shellcheck source=/dev/null
@@ -32,6 +35,7 @@ done
 [ -n "$TAG" ] && [ -n "$COMMIT" ] && [ -n "$MODE" ] && [ -n "$IN" ] || die 1 "usage: see the header of $0"
 case $MODE in release | publish-flatpak) ;; *) die 1 "unknown mode $MODE" ;; esac
 : "${GH_TOKEN:?set GH_TOKEN}"
+[ "$MODE" != release ] || { [ -n "${GITHUB_SHA:-}" ] && [ -n "${GITHUB_REF:-}" ]; } || die 2 "GITHUB_SHA and GITHUB_REF are needed to check the build attestations"
 release_init
 semver_valid "$TAG" || die 2 "$TAG is not a release tag"
 is_hex "$COMMIT" 40 || die 2 "$COMMIT is not a commit"
@@ -47,8 +51,7 @@ M=$IN/release-manifest.txt
 [ -f "$S" ] && [ -f "$M" ] || die 2 "flatpak-signed.txt or release-manifest.txt is missing in $IN"
 # Both are run artifacts: they are the ones the jobs that made them pinned (job outputs), before anything is read from them.
 # flatpak-signed.txt holds the hashes of the signed repository and of the bundle, so the pin covers those files too.
-check_pinned "$M" "${MANIFEST_SHA256:-}" release-manifest.txt
-check_pinned "$S" "${SIGNED_SHA256:-}" flatpak-signed.txt
+check_run_records "$M" "$S"
 TMP=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-publish.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 trap 'exit 143' TERM
@@ -179,6 +182,17 @@ if [ "$MODE" = release ]; then
     # shellcheck disable=SC2086
     [ -z "$missing" ] || gh_upload "$TAG" $missing || die 1 "cannot upload the release files"
     assets_match "$rel" "$TMP/final" || die 5 "the draft of $TAG does not have the files of this run"
+    # What goes public was built by this workflow: the attest job signed these files (nothing is checked in publish-flatpak mode,
+    # which uploads no file).
+    for n in $(conf RELEASE_FILES); do
+        tries=0
+        until gh_attest_verify "$TMP/final/$n" "$GITHUB_SHA" "$GITHUB_REF" > /dev/null; do
+            tries=$((tries + 1))
+            [ "$tries" -lt 3 ] || break
+            sleep "${ATTEST_POLL:-10}"
+        done
+        [ "$tries" -lt 3 ] || die 4 "$n has no valid build attestation of $GH_REPO from release.yml at $GITHUB_SHA ($GITHUB_REF): the draft stays, run the attest job again"
+    done
 fi
 
 # ---- 5. gh-pages ------------------------------------------------------------------------------------------------
@@ -255,21 +269,56 @@ push_pages() {
     echo "pushed gh-pages $NEW"
 }
 
-# wait_pages: the site serves release.txt of this tag and build.
+# want_summary COMMIT: repo/summary and repo/summary.sig as the gh-pages commit COMMIT has them, in $TMP/want. Clients read
+# these two files under $SITE_URL/repo/; only their blobs are fetched.
+want_summary() {
+    g=$TMP/sg
+    rm -rf "$g" "$TMP/want"
+    mkdir -p "$TMP/want"
+    git init -q --bare "$g"
+    git -C "$g" remote add origin "$REMOTE"
+    git -C "$g" config remote.origin.promisor true
+    git -C "$g" config remote.origin.partialclonefilter blob:none
+    git -C "$g" fetch -q --depth 1 --filter=blob:none origin refs/heads/gh-pages || die 5 "cannot fetch gh-pages"
+    [ "$(git -C "$g" rev-parse FETCH_HEAD)" = "$1" ] || die 5 "gh-pages is not at $1 any more: another writer changed it"
+    for f in summary summary.sig; do
+        git -C "$g" show "FETCH_HEAD:repo/$f" > "$TMP/want/$f" || die 5 "gh-pages has no repo/$f"
+    done
+    rm -rf "$g"
+}
+
+# served_summary: the site serves repo/summary and repo/summary.sig byte for byte as want_summary read them.
+served_summary() {
+    for f in summary summary.sig; do
+        curl -fsS --max-time 60 "$SITE_URL/repo/$f" 2> /dev/null > "$TMP/served-$f" && cmp -s "$TMP/served-$f" "$TMP/want/$f" || return 1
+    done
+}
+
+# wait_pages: the site serves release.txt of this tag and build, and the summary and its signature of the gh-pages commit. The
+# CDN may serve an older summary for a while after release.txt has changed, so both are polled for until PAGES_WAIT.
 wait_pages() {
     waited=0
     while :; do
-        if curl -fsS "$SITE_URL/release.txt" 2> /dev/null > "$TMP/served.txt" && [ "$(kv_get "$TMP/served.txt" tag)" = "$TAG" ] && [ "$(kv_get "$TMP/served.txt" sums_sha256)" = "$OURS" ]; then
+        if ! { curl -fsS --max-time 60 "$SITE_URL/release.txt" 2> /dev/null > "$TMP/served.txt" && [ "$(kv_get "$TMP/served.txt" tag)" = "$TAG" ] && [ "$(kv_get "$TMP/served.txt" sums_sha256)" = "$OURS" ]; }; then
+            what=$TAG
+        elif ! served_summary; then
+            what="the summary of $TAG"
+        else
             return 0
         fi
-        [ "$waited" -lt "$PAGES_WAIT" ] || die 5 "$SITE_URL does not serve $TAG after ${PAGES_WAIT}s: the draft stays, run the publish job again"
+        [ "$waited" -lt "$PAGES_WAIT" ] || die 5 "$SITE_URL does not serve $what after ${PAGES_WAIT}s: the draft stays, run the publish job again"
         sleep "$PAGES_POLL"
         waited=$((waited + PAGES_POLL))
     done
 }
 
 if [ "$PRERELEASE" = 0 ]; then
-    if [ "$PAGES_NEED" = 1 ]; then push_pages; fi
+    PAGES_COMMIT=$PG_HEAD
+    if [ "$PAGES_NEED" = 1 ]; then
+        push_pages
+        PAGES_COMMIT=$NEW
+    fi
+    want_summary "$PAGES_COMMIT"
     wait_pages
 fi
 
