@@ -40,13 +40,24 @@ cargo build --release              # target/release/paleto-modkit and paleto
 ## Tests
 
 ```bash
-cargo clippy --all-targets -- -D warnings
-cargo test
+build/check.sh
 ```
 
-The tests need no game files: they build small archives, packages and game folders of their own. The GUI tests drive the real app headless with `egui_kittest`, without a display or a compositor. Disk and archive reads run on worker threads (`Task::spawn_cancellable` in `crates/gui/src/task.rs`), so a test calls `settle` (step until `App::idle`) after opening or previewing something, never a fixed number of frames; `App::delay_loads` slows the reads down to test what shows meanwhile. CI runs both, and validates the desktop entry, the AppStream metadata and the MIME types.
+`build/check.sh` runs the checks to make before a commit, in this order, and stops at the first failure:
 
-The tests must not depend on your computer either: on yours the app finds your installed game and cached keys, on CI there are none. Run them as CI does, with an empty home folder:
+1. the docs link test (`build/tests/docs-links-test.py`);
+2. clippy;
+3. `cargo test` with an empty home folder (see below);
+4. the packaging tests that need no flatpak or ostree;
+5. `shellcheck`;
+6. the desktop, AppStream and MIME file checks;
+7. `cargo deny check`.
+
+A step whose tool is not installed is skipped, and the end of the output lists what ran and what was skipped. CI runs these checks as separate jobs, and also `msrv`, `actionlint`, `zizmor` and the two tests that need `ostree`, `release-sim.sh` and `flatpak-repo-test.sh` ([release.md](release.md#testing-the-pipeline-locally) says how to run them in a container); keep `ci.yml` and `build/check.sh` in step.
+
+The tests need no game files: they build small archives, packages and game folders of their own. The GUI tests drive the real app headless with `egui_kittest`, without a display or a compositor. Disk and archive reads run on worker threads (`Task::spawn_cancellable` in `crates/gui/src/task.rs`), so a test calls `settle` (step until `App::idle`) after opening or previewing something, never a fixed number of frames; `App::delay_loads` slows the reads down to test what shows meanwhile.
+
+The tests must not depend on your computer either: on yours the app finds your installed game and cached keys, on CI there are none. `build/check.sh` runs them as CI does, with an empty home folder; by hand:
 
 ```bash
 CARGO_HOME=~/.cargo RUSTUP_HOME=~/.rustup HOME=$(mktemp -d) cargo test
@@ -98,7 +109,7 @@ The keys are in `~/.local/share/paleto/keys.bin` once the app or `paleto setup` 
 
 Pull requests and issues are welcome; [CONTRIBUTING.md](../CONTRIBUTING.md) says what helps. Before sending a change:
 
-- `cargo clippy --all-targets -- -D warnings` is clean, and `cargo test` passes, also with an empty home folder (see [Tests](#tests));
+- `build/check.sh` passes (see [Tests](#tests));
 - the Rust code is formatted by hand, in one style (long lines, method chains on one line) that `rustfmt` does not reproduce: do not run `cargo fmt` over the tree, and match the code around your change;
 - a change that users see comes with its test (the GUI tests are small and fast) and an update of the page of [docs/](.) that describes it.
 
@@ -117,7 +128,9 @@ Pull requests and issues are welcome; [CONTRIBUTING.md](../CONTRIBUTING.md) says
 | `build/tests/tarball-test.sh` | Tests `reproducible_tar`: a fixture tree packed twice with other file times, creation order and umask gives the same hash; another epoch or content does not (needs GNU tar; no network). |
 | `build/clean-dist.sh` | Used by `build-release.sh`: removes from `dist/` the tarball, AppImage, `.zsync`, `linux-build.txt` and the two working folders, and nothing else; `build/tests/clean-dist-test.sh` tests it (a foreign file, folder or link in `dist/` survives). |
 | `build/version-bump.sh` | Sets the version of a release in `Cargo.toml`, `Cargo.lock` and the metainfo ([release.md](release.md#cutting-a-release)); `build/tests/version-bump-test.sh` tests it. |
-| `build/ci-changes.sh` | Says from the list of changed files (stdin) whether CI has code to check or only documentation and repository files; `build/tests/ci-changes-test.sh` tests it. |
+| `build/ci-changes.sh` | Says from the list of changed files (stdin) which CI jobs have work: `rust` (clippy, tests, MSRV build) and `release` (release scripts and their tests, desktop file checks, workflow lint). Documentation and repository files set neither; the build and release scripts and their tests, `release.conf`, the manifest, `release.yml`, `dependabot.yml` (zizmor checks it), `tools/` and `third_party/` set `release`; anything else, and an empty list, sets both. `build/tests/ci-changes-test.sh` tests it. |
+| `build/tests/docs-links-test.py` | Checks the relative links, images and `#anchors` of the Markdown pages at the root and in `docs/` (Python 3.12 or later, standard library only); exits 1 and lists every broken one. |
+| `build/check.sh` | Runs the checks to run before a commit ([Tests](#tests)). |
 | `build/install.sh` | Installs into `~/.local` (or `$PREFIX`) from a release tarball or from a source tree; `--uninstall` removes it. |
 | `build/build-cwconv.sh` | Builds `paleto-cwconv`, self-contained. |
 | `build/flatpak-cargo-sources.sh` | Generates `cargo-sources.json` from `Cargo.lock` with flatpak-cargo-generator, for offline Flatpak builds (`build-flatpak.sh` runs it). |
@@ -132,6 +145,15 @@ flatpak install --user dist/PaletoModkit-x86_64.flatpak
 
 The release workflow (`.github/workflows/release.yml`) builds the tarball and the AppImage (on `ubuntu-22.04`, so the AppImage links an old glibc and carries `libxkbcommon-x11`, which winit loads when there is no Wayland session) and the Flatpak (on the runner itself, after freeing its disk: the build needs more room than a container job has) for each `v*` tag. The builds never see the signing key: it is only in the approved `sign-flatpak` job, and `publish` then makes the release and the `gh-pages` branch (served by GitHub Pages). The one-time setup, cutting a release, recovery and pin bumps are in [release.md](release.md).
 
-Dependabot updates the GitHub Actions weekly; they are pinned to commit SHAs. CI has no path filter on its triggers (a skipped workflow leaves the required checks pending): for a pull request that only touches documentation, screenshots or other non-code files, `check`, `release-tooling` and `msrv` still run and report, but skip their steps (`build/ci-changes.sh` decides). `release-tooling` also runs `actionlint` and `zizmor --offline` on the workflows, as release binaries checked by SHA-256 (version and hash in `ci.yml`; Dependabot does not bump them). Run both locally before changing a workflow. The `msrv` job runs `cargo check --locked --workspace --all-targets --all-features` with exactly the `rust-version` of `Cargo.toml` (it reads it from there), which is the minimum stated here and in [installation.md](installation.md). It is a required check: if code or a dependency needs a newer compiler, raise `rust-version` and those two pages together or hold the change back. The `deny` job runs `cargo deny check` (licences, advisories, sources; [`deny.toml`](../deny.toml)) on every run and weekly on `main`, because advisories appear without any change here; a new dependency under another licence needs an entry in `deny.toml` and in [THIRD_PARTY.md](../THIRD_PARTY.md).
+Dependabot updates the GitHub Actions weekly; they are pinned to commit SHAs.
+
+CI has no path filter on its triggers, because a skipped workflow leaves the required checks pending. Its four jobs are all required checks: they always run and report, and a pull request skips the steps it has no use for (`build/ci-changes.sh` sets `rust` and `release`, see the table above). On `main` each commit has its own concurrency group and is never cancelled; a pull request cancels its own older runs.
+
+| Job | Runs | Notes |
+| :--- | :--- | :--- |
+| `check` | the docs link test on every run; clippy and `cargo test` with `rust` | |
+| `msrv` | `cargo check --locked --workspace --all-targets --all-features` with exactly the `rust-version` of `Cargo.toml`, with `rust` | That version is the minimum stated in [Project layout](#project-layout) and in [installation.md](installation.md). If code or a dependency needs a newer compiler, raise `rust-version` and those two pages together, or hold the change back. |
+| `release-tooling` | with `release`: the packaging tests, the desktop, AppStream and MIME file checks, `shellcheck`, `actionlint`, `zizmor --offline` (the workflows and `dependabot.yml`), `release-sim.sh` and `flatpak-repo-test.sh` | actionlint and zizmor are release binaries checked by SHA-256 (version and hash in `ci.yml`; Dependabot does not bump them). Run both locally before changing a workflow. |
+| `deny` | `cargo deny check` (licences, advisories, sources; [`deny.toml`](../deny.toml)) on every run, and weekly on `main` | Advisories appear without any change here. A new dependency under another licence needs an entry in `deny.toml` and in [THIRD_PARTY.md](../THIRD_PARTY.md). |
 
 Third-party code and data, and their licences, are listed in [THIRD_PARTY.md](../THIRD_PARTY.md).

@@ -329,4 +329,11 @@ sh build/tests/release-sim.sh <name>     # one scenario
 sh build/tests/flatpak-repo-test.sh      # signing, install, update and tampering with the real flatpak client
 ```
 
+On a host without `ostree`, or with other versions of it and `flatpak` than the runner's, run `release-sim.sh` and `flatpak-repo-test.sh` in the image of `build/tests/Containerfile` (Ubuntu 24.04 with the runner's packages, and dash as `sh`). The repository is mounted read-only; for `flatpak-repo-test.sh`, replace `release-sim.sh` in the last argument:
+
+```bash
+podman build -t paleto-release-test build/tests
+podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -w /src paleto-release-test sh build/tests/release-sim.sh
+```
+
 `KEEP=1` keeps the scratch folder and `VERBOSE=1` prints the log of a failed scenario. The simulation uses synthetic build output, so it does not prove the container build or the real appimagetool. The repository test does not prove the build with the Flathub SDK, runtime dependencies, the HTTP serving of GitHub Pages (a local `http.server` stands in) or the software center. `build-only` runs on a real runner are the proof for the builds.
