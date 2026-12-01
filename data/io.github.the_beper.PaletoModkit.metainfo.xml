@@ -91,6 +91,17 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.9.3" date="2026-12-01">
+      <description>
+        <p>A maintenance release: text previews show each line on one row beside its number, with wrapping as an option, the lists reach down to the status bar, and a crash while searching is fixed.</p>
+        <ul>
+          <li>Text previews no longer wrap long lines by default: each line is one row beside its number, and a long line scrolls sideways while the numbers stay in place. The search scrolls sideways to show the whole match.</li>
+          <li>The Wrap button of the text preview, also in the View menu, wraps long lines where the row is full, with one number per line. The choice is remembered.</li>
+          <li>The file list, the side tree and the preview reach down to the status bar, and their last row is no longer faded.</li>
+          <li>Typing a letter such as é before a match while searching in a text preview no longer crashes the app.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.9.2" date="2026-12-01">
       <description>
         <p>A maintenance release: line numbers and more text encodings in the text preview, two small fixes to the interface, and build attestations and more checks in the release pipeline.</p>
