@@ -274,7 +274,7 @@ impl App {
             PreviewSource::Archive(path) => path.disk.starts_with(&mods),
             PreviewSource::Disk(path) => path.starts_with(&mods),
         });
-        let editable = matches!(p.source, PreviewSource::Archive(_)) && !matches!(p.codec, Codec::Summary);
+        let editable = matches!(p.source, PreviewSource::Archive(_)) && !matches!(p.codec, Codec::Summary | Codec::Decoded(_));
         let dirty = p.text.as_ref().is_some_and(|(text, saved)| text != saved);
         let height = crate::widgets::bar_height(ui);
         let has_text = p.text.is_some();
@@ -401,24 +401,30 @@ impl App {
             p.find = None;
         }
         if !p.info.is_empty() {
-            ui.label(RichText::new(&p.info).weak());
+            let info = ui.label(RichText::new(&p.info).weak());
+            if matches!(p.codec, Codec::Decoded(_)) {
+                info.on_hover_text("Only UTF-8 files are edited: saving this one would change its encoding. Text that is neither UTF-8 nor UTF-16 is read as Windows-1252, which garbles other code pages such as Cyrillic");
+            }
         }
         ui.separator();
         match &mut p.text {
             Some((text, _)) => {
                 let syntax = p.syntax;
+                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                let lines = text.bytes().filter(|b| *b == b'\n').count() + 1;
+                // Room for two digits at least, so the text does not move when a file being edited reaches its tenth line.
+                let gutter = ui.fonts_mut(|f| f.glyph_width(&font, '0')) * lines.to_string().len().max(2) as f32;
                 // Bring the match into view: its line to the middle, and its column in sight.
                 let mut scroll = None;
                 if let Some(find) = p.find.as_mut().filter(|f| f.jump) {
                     find.jump = false;
                     if let Some(m) = find.matches.get(find.current) {
-                        let font = egui::TextStyle::Monospace.resolve(ui.style());
                         let (row, glyph) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, 'M')));
                         let before = &text[..m.start];
                         let line = before.bytes().filter(|b| *b == b'\n').count();
                         let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
                         let y = (line as f32 * row - ui.available_height() / 2.0).max(0.0);
-                        let x = ((column as f32 + 8.0) * glyph - ui.available_width()).max(0.0);
+                        let x = ((column as f32 + 8.0) * glyph + gutter - ui.available_width()).max(0.0);
                         scroll = Some((x, y));
                     }
                 }
@@ -437,14 +443,13 @@ impl App {
                 }
                 let edited = area
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(text)
-                                .code_editor()
-                                .interactive(editable)
-                                .desired_width(f32::INFINITY)
-                                .layouter(&mut layouter),
-                        )
-                        .changed()
+                        ui.horizontal_top(|ui| {
+                            let (_, numbers) = ui.allocate_space(egui::vec2(gutter, 0.0));
+                            let output = egui::TextEdit::multiline(text).code_editor().interactive(editable).desired_width(f32::INFINITY).layouter(&mut layouter).show(ui);
+                            line_numbers(ui, &output, numbers.right(), &font);
+                            output.response.changed()
+                        })
+                        .inner
                     })
                     .inner;
                 if edited && let Some(find) = &mut p.find {
@@ -569,7 +574,15 @@ pub(crate) fn load_preview(req: PreviewRequest) -> Loaded {
             Err(e) => fail(e),
         },
         Ok(data) => match as_text(&data) {
-            Some(t) => (text(t, Codec::Plain, Syntax::for_file(name)), None),
+            Some((t, None)) => (text(t, Codec::Plain, Syntax::for_file(name)), None),
+            Some((t, Some(encoding))) => {
+                // A file on disk is read-only already, and says so.
+                if matches!(source, PreviewSource::Archive(_)) {
+                    add_info(&mut info, "read-only");
+                }
+                add_info(&mut info, encoding);
+                (text(t, Codec::Decoded(encoding), Syntax::for_file(name)), None)
+            }
             None => (Content::Hex(data, None), None),
         },
         Err(e) => (Content::Nothing, Some(e)),
@@ -640,17 +653,69 @@ pub(crate) fn subfolders(root: &Path, cancel: &Cancel, delay: std::time::Duratio
     Some(out)
 }
 
+/// Draws the number of each line, right-aligned at `right`, beside the line's first row: a line that wraps over several rows gets one number.
+fn line_numbers(ui: &egui::Ui, output: &egui::text_edit::TextEditOutput, right: f32, font: &egui::FontId) {
+    let (clip, color) = (ui.clip_rect(), ui.visuals().weak_text_color());
+    let (mut line, mut starts) = (1, true);
+    for row in &output.galley.rows {
+        let rect = row.rect().translate(output.galley_pos.to_vec2());
+        if starts && rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+            ui.painter().text(egui::pos2(right, rect.top()), egui::Align2::RIGHT_TOP, line.to_string(), font.clone(), color);
+        }
+        starts = row.ends_with_newline;
+        line += usize::from(row.ends_with_newline);
+    }
+}
+
 /// Binary files with a preview of their own, read whatever their size.
 fn binary_preview(name: &str) -> bool {
     matches!(extension(name).as_str(), "YTD" | "YDR" | "YFT" | "YDD" | "YBN" | "YNV" | "YCD" | "AWC" | "GXT2" | "YMT" | "YTYP" | "YMAP" | "PSO")
 }
 
-fn as_text(data: &[u8]) -> Option<String> {
-    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    if data.len() > MAX_TEXT || data.iter().take(4096).any(|&b| b == 0) {
+/// The text of a file and, when it is not UTF-8, the encoding it was read in: UTF-16 with a byte order mark (what Windows Notepad writes), or Windows-1252, assumed for other bytes that are not valid UTF-8. None for a file over MAX_TEXT, one with a NUL in its first 4096 bytes, or a decoded one with control characters.
+fn as_text(data: &[u8]) -> Option<(String, Option<&'static str>)> {
+    if data.len() > MAX_TEXT {
         return None;
     }
-    String::from_utf8(data.to_vec()).ok()
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let (pairs, odd) = rest.as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|pair| unit(*pair)).collect();
+        let text = String::from_utf16(&units).ok().filter(|_| odd.is_empty())?;
+        (!text.chars().any(control)).then_some((text, Some("UTF-16")))
+    };
+    match data {
+        [0xFF, 0xFE, rest @ ..] => return utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => return utf16(rest, u16::from_be_bytes),
+        _ => {}
+    }
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    if data.iter().take(4096).any(|&b| b == 0) {
+        return None;
+    }
+    match std::str::from_utf8(data) {
+        Ok(text) => Some((text.to_string(), None)),
+        Err(_) => windows_1252(data).filter(|text| !text.chars().any(control)).map(|text| (text, Some("Windows-1252"))),
+    }
+}
+
+/// A control character a text file does not contain: any below space except tab, line feed, form feed and carriage return.
+fn control(c: char) -> bool {
+    c < ' ' && !matches!(c, '\t' | '\n' | '\x0C' | '\r')
+}
+
+/// Decodes Windows-1252 bytes; None if one of the five bytes the code page leaves undefined is present.
+fn windows_1252(data: &[u8]) -> Option<String> {
+    // 0x80 to 0x9F: the characters Windows-1252 puts there, 0 for the undefined 0x81, 0x8D, 0x8F, 0x90 and 0x9D. Every other byte equals its Unicode code point.
+    const HIGH: [u16; 32] = [
+        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+        0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+    ];
+    data.iter()
+        .map(|&b| match b {
+            0x80..=0x9F => char::from_u32(u32::from(HIGH[usize::from(b - 0x80)])).filter(|c| *c != '\0'),
+            _ => Some(char::from(b)),
+        })
+        .collect()
 }
 
 /// The first `limit` bytes of a file.
@@ -701,6 +766,31 @@ pub(crate) fn extension(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_read_in_utf8_utf16_and_windows_1252() {
+        assert_eq!(as_text(b"[a]\r\nk=v\n"), Some(("[a]\r\nk=v\n".to_string(), None)));
+        assert_eq!(as_text("\u{FEFF}é".as_bytes()), Some(("é".to_string(), None)));
+        let le: Vec<u8> = [0xFF, 0xFE].into_iter().chain("[Menü]\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(as_text(&le), Some(("[Menü]\r\n".to_string(), Some("UTF-16"))));
+        let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain("k=€".encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        assert_eq!(as_text(&be), Some(("k=€".to_string(), Some("UTF-16"))));
+        assert_eq!(as_text(b"Idioma=Espa\xF1ol \x80 \x93ok\x94\r\n"), Some(("Idioma=Español € “ok”\r\n".to_string(), Some("Windows-1252"))));
+        // The 27 characters of 0x80 to 0x9F, as Python's cp1252 codec decodes them.
+        let high = b"\x80\x82\x83\x84\x85\x86\x87\x88\x89\x8A\x8B\x8C\x8E\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9A\x9B\x9C\x9E\x9F";
+        let expected = "\u{20AC}\u{201A}\u{0192}\u{201E}\u{2026}\u{2020}\u{2021}\u{02C6}\u{2030}\u{0160}\u{2039}\u{0152}\u{017D}\u{2018}\u{2019}\u{201C}\u{201D}\u{2022}\u{2013}\u{2014}\u{02DC}\u{2122}\u{0161}\u{203A}\u{0153}\u{017E}\u{0178}";
+        assert_eq!(windows_1252(high).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn bytes_that_are_not_text_stay_hex() {
+        assert_eq!(as_text(b"abc\0def"), None, "a NUL");
+        assert_eq!(as_text(b"\xE9\x01\x02"), None, "control bytes in what is not UTF-8");
+        assert_eq!(as_text(b"caf\xE9 \x81"), None, "a byte Windows-1252 leaves undefined");
+        assert_eq!(as_text(&[0xFF, 0xFE, b'a', 0, b'b']), None, "UTF-16 of an odd length");
+        assert_eq!(as_text(&[0xFF, 0xFE, 0x00, 0xD8]), None, "an unpaired surrogate");
+        assert_eq!(as_text(&[0xFF, 0xFE, 0x07, 0x00]), None, "a control character in UTF-16");
+    }
 
     #[test]
     fn a_tuning_part_reads_its_hifr_dictionary() {

@@ -58,6 +58,8 @@ pub(crate) enum Codec {
     Meta(Arc<MetaFile>),
     /// A summary of a file that has no text form (`.ycd`): read-only.
     Summary,
+    /// Text in an encoding other than UTF-8 (holds its name), decoded to be shown. Read-only: a save would write UTF-8 and change the file's encoding.
+    Decoded(&'static str),
 }
 
 impl Codec {
@@ -67,6 +69,7 @@ impl Codec {
             Codec::Gxt2 => paleto_formats::gxt2::from_text(text).map_err(|e| e.to_string()),
             Codec::Meta(meta) => meta.rebuild_from_xml(text).map_err(|e| e.to_string()),
             Codec::Summary => Err("this is a summary of the file, not its text".into()),
+            Codec::Decoded(encoding) => Err(format!("the file is {encoding} text, which is only shown")),
         }
     }
 }
