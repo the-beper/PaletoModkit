@@ -332,6 +332,29 @@ fn the_pointer_and_the_wheel_leave_the_view_where_they_put_it() {
 }
 
 #[test]
+fn typing_before_a_match_while_searching_shifts_it() {
+    let (_dir, root) = game_with(&[("a.ini", b"ab\n".to_vec())]);
+    let mut harness = open(&root, "a.ini");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut harness);
+    harness.event(egui::Event::Text("b".into()));
+    settle(&mut harness);
+    harness.get_by_label("1 of 1");
+    // Into the editor, at the start of the text; then a letter of two bytes before the match. egui lays the edited text out in the same frame, before the search finds the match again.
+    let editor = harness.get_by_role(Role::MultilineTextInput).rect();
+    let at = egui::pos2(editor.right() - 20.0, editor.top() + 10.0);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    settle(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Home);
+    settle(&mut harness);
+    harness.event(egui::Event::Text("é".into()));
+    settle(&mut harness);
+    assert_eq!(harness.state().preview_text(), Some("éab\n"));
+    harness.get_by_label("1 of 1");
+}
+
+#[test]
 fn wrap_breaks_long_lines_where_the_row_is_full_and_keeps_one_number_each() {
     let (_dir, root) = game_with(&[("long.ini", LONG.as_bytes().to_vec())]);
     let mut harness = open(&root, "long.ini");

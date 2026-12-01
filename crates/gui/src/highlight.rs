@@ -191,6 +191,10 @@ pub fn find_all(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
 /// [`layout`] with the `matches` marked by a background, the `current` one
 /// stronger. Not cached: only used while a search is open.
 pub fn layout_marked(ui: &egui::Ui, text: &str, syntax: Syntax, matches: &[std::ops::Range<usize>], current: usize) -> LayoutJob {
+    // After an edit egui lays the text out again in the same frame, before the search finds its matches in the new text: a match of the old text can end past it or inside one of its characters. Unmarked until the next frame.
+    if !matches.iter().all(|m| m.start <= m.end && text.is_char_boundary(m.start) && text.is_char_boundary(m.end)) {
+        return layout(ui, text, syntax);
+    }
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let dark = ui.visuals().dark_mode;
     let text_color = ui.visuals().text_color();
