@@ -120,7 +120,7 @@ fn mock_game(temp_dir: &Path) -> (paleto_core::Game, PathBuf) {
     {
         let file = std::fs::File::create(&package_path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
-        let icon_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/icons/hicolor/128x128/apps/io.github.the_beper.PaletoModkit.png"));
+        let icon_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons/hicolor/128x128/apps/io.github.the_beper.PaletoModkit.png"));
         if let Ok(icon_bytes) = std::fs::read(icon_path) {
             zip.start_file("icon.png", SimpleFileOptions::default()).unwrap();
             zip.write_all(&icon_bytes).unwrap();

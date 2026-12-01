@@ -12,7 +12,7 @@ ID=io.github.the_beper.PaletoModkit
 PREFIX=${PREFIX:-$HOME/.local}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
-# Release archive layout (bin/ + share/) or source tree (target/release + build/).
+# Release archive layout (bin/ + share/) or source tree (target/release + data/).
 if [ -x "$HERE/bin/paleto-modkit" ]; then
     BIN=$HERE/bin
     SHARE=$HERE/share
@@ -69,11 +69,11 @@ if [ -n "$SHARE" ]; then
         install -Dm644 "$SHARE/$f" "$PREFIX/share/$f"
     done
 else
-    install -Dm644 "$HERE/$ID.desktop" "$PREFIX/share/applications/$ID.desktop"
-    install -Dm644 "$HERE/$ID.metainfo.xml" "$PREFIX/share/metainfo/$ID.metainfo.xml"
-    install -Dm644 "$HERE/$ID.mime.xml" "$PREFIX/share/mime/packages/$ID.xml"
-    (cd "$HERE/icons" && find hicolor -type f) | while read -r f; do
-        install -Dm644 "$HERE/icons/$f" "$PREFIX/share/icons/$f"
+    install -Dm644 "$HERE/../data/$ID.desktop" "$PREFIX/share/applications/$ID.desktop"
+    install -Dm644 "$HERE/../data/$ID.metainfo.xml" "$PREFIX/share/metainfo/$ID.metainfo.xml"
+    install -Dm644 "$HERE/../data/$ID.mime.xml" "$PREFIX/share/mime/packages/$ID.xml"
+    (cd "$HERE/../data/icons" && find hicolor -type f) | while read -r f; do
+        install -Dm644 "$HERE/../data/icons/$f" "$PREFIX/share/icons/$f"
     done
 fi
 refresh

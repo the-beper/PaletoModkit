@@ -29,7 +29,7 @@ fn the_panic_policy_cap_holds() {
     assert!(
         sites <= 32,
         "{sites} `.unwrap()`/`expect(` sites in the production code are over the cap of 32 (29 when the policy landed): \
-         classify every new site by [the policy](../../docs/development.md), and raise the cap with a note in docs/implementation-status.md"
+         classify every new site by [the policy](../../docs/development.md), and raise the cap only with one justification per new site, in the pull request (the \"Panics in the code\" section of docs/development.md)"
     );
     assert_eq!(0, panics, "{panics} `panic!(` calls in the production code: the policy has them nowhere");
 }
