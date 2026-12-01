@@ -15,7 +15,7 @@ while IFS= read -r f || [ -n "$f" ]; do
     seen=true
     case $f in
         *.md | docs/* | screenshots/* | LICENSE | .gitignore | .editorconfig | .github/ISSUE_TEMPLATE/* | .github/CODEOWNERS) ;;
-        build/*.sh | build/*.py | build/tests/* | build/release.conf | build/io.github.the_beper.PaletoModkit.yml | .github/workflows/release.yml | .github/dependabot.yml | tools/* | third_party/*) release=true ;;
+        build/*.sh | build/*.py | build/tests/* | build/release.conf | build/flatpak-permissions.txt | build/io.github.the_beper.PaletoModkit.yml | .github/workflows/release.yml | .github/dependabot.yml | tools/* | third_party/*) release=true ;;
         *)
             rust=true
             release=true

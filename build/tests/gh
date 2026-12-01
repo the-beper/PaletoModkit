@@ -8,6 +8,9 @@
 # stays a "starter" asset) or "edit" (the publish call fails). The line is removed when it fires.
 # A lag is a file $GH_STUB_DIR/lag holding N: a release created from then on is missing from the next N lists of
 # releases, and one deleted is still in them, like the real list, which is seconds behind.
+# CI runs: the answers to the runs of ci.yml are the files $GH_STUB_DIR/ci/*.json, JSON shaped like the API's, served in name order,
+# one per call, the last one for ever. The query (head_sha, event, branch) is ignored, like a server that does not filter: the
+# caller must not trust it. No file: no runs.
 # The listings run the --jq program of the caller with jq on JSON shaped like the API's.
 set -eu
 
@@ -69,6 +72,13 @@ releases_json() {
     printf ']'
 }
 
+ci_runs_json() {
+    set -- "$GH_STUB_DIR"/ci/*.json
+    [ -f "$1" ] || { printf '{"total_count":0,"workflow_runs":[]}'; return 0; }
+    cat "$1"
+    [ "$#" -le 1 ] || rm -f "$1"
+}
+
 fail_now() { # name: fires a one-shot failure
     [ -f "$GH_STUB_DIR/fail" ] && grep -qx "$1" "$GH_STUB_DIR/fail" || return 1
     grep -vx "$1" "$GH_STUB_DIR/fail" > "$GH_STUB_DIR/fail.new" || true
@@ -97,6 +107,7 @@ api)
     done
     case $METHOD:$PATH_ARG in
         GET:repos/"$GH_REPO"/releases\?*) releases_json | jq -r "$JQ" ;;
+        GET:repos/"$GH_REPO"/actions/workflows/ci.yml/runs\?*) ci_runs_json | jq -r "$JQ" ;;
         GET:repos/"$GH_REPO"/releases/*/assets\?*)
             id=${PATH_ARG#repos/"$GH_REPO"/releases/}
             id=${id%%/*}

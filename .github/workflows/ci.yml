@@ -167,6 +167,9 @@ jobs:
       - name: Smoke test of the built programs
         if: steps.changes.outputs.release == 'true'
         run: sh build/tests/smoke-test-test.sh
+      - name: Runtime branch, sandbox permissions and CI gate wiring
+        if: steps.changes.outputs.release == 'true'
+        run: sh build/tests/release-pins-test.sh
       - name: Install the tools
         if: steps.changes.outputs.release == 'true'
         run: |

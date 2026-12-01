@@ -89,7 +89,7 @@ fx_set_version() {
 # check, with the real scripts of this repository in build/ (not the submodule: the caller adds it).
 fx_project() {
     mkdir -p "$1/build" "$1/crates"
-    cp "$4"/*.sh "$4"/release-notes.py "$4"/release.conf "$1/build/"
+    cp "$4"/*.sh "$4"/release-notes.py "$4"/release.conf "$4"/io.github.the_beper.PaletoModkit.yml "$4"/flatpak-permissions.txt "$1/build/"
     cp -r "$4/icons" "$1/build/icons"
     mkdir -p "$1/build/tests"
     cp "$4/tests/gh" "$1/build/tests/gh"
@@ -150,18 +150,28 @@ fx_linux() {
     } > "$2/linux-build.txt"
 }
 
-# fx_unsigned_repo DIR METAINFO ID: DIR/repo, an unsigned OSTree repository made by flatpak build-export from a
-# synthetic app (and its Debug extension), as flatpak-builder leaves it after build-update-repo.
+# fx_unsigned_repo DIR METAINFO ID [CONF]: DIR/repo, an unsigned OSTree repository made by flatpak build-export from a
+# synthetic app (and its Debug extension), as flatpak-builder leaves it after build-update-repo. The runtime is FLATPAK_RUNTIME of
+# CONF (default: the release.conf of the scripts, $PKG). The [Context] is the one flatpak wrote for the real build, which is what
+# build/flatpak-permissions.txt maps to; FX_SOCKETS replaces its sockets line and FX_METADATA_EXTRA adds lines (printf %b) after it.
 fx_unsigned_repo() {
+    fx_rt=$(sed -n 's/^FLATPAK_RUNTIME=//p' "${4:-$PKG/release.conf}" | head -n1)
     rm -rf "$1"
     mkdir -p "$1/app/files/bin" "$1/app/files/share/metainfo" "$1/app/export/share/metainfo" "$1/dbg/usr/lib/debug" "$1/dbg/files"
     cat > "$1/app/metadata" <<APPMETA
 [Application]
 name=$3
-runtime=org.freedesktop.Platform/x86_64/26.08
-sdk=org.freedesktop.Sdk/x86_64/26.08
+runtime=org.freedesktop.Platform/x86_64/$fx_rt
+sdk=org.freedesktop.Sdk/x86_64/$fx_rt
 command=hello
+
+[Context]
+shared=ipc;network;
+sockets=${FX_SOCKETS:-fallback-x11;pulseaudio;wayland;}
+devices=dri;
+filesystems=/media;/mnt;/run/media;~/Games;~/.local/share/Steam;~/.steam:ro;
 APPMETA
+    [ -z "${FX_METADATA_EXTRA:-}" ] || printf '%b\n' "$FX_METADATA_EXTRA" >> "$1/app/metadata"
     printf '#!/bin/sh\necho hello\n' > "$1/app/files/bin/hello"
     echo "build $(fx_nonce)" > "$1/app/files/share/build-id"
     cp "$2" "$1/app/files/share/metainfo/$3.metainfo.xml"
@@ -169,8 +179,8 @@ APPMETA
     cat > "$1/dbg/metadata" <<DBGMETA
 [Runtime]
 name=$3.Debug
-runtime=org.freedesktop.Platform/x86_64/26.08
-sdk=org.freedesktop.Sdk/x86_64/26.08
+runtime=org.freedesktop.Platform/x86_64/$fx_rt
+sdk=org.freedesktop.Sdk/x86_64/$fx_rt
 DBGMETA
     echo "debug $(fx_nonce)" > "$1/dbg/usr/lib/debug/x"
     ostree --repo="$1/repo" init --mode=archive-z2
@@ -186,7 +196,7 @@ fx_flatpak() {
     id=io.github.the_beper.PaletoModkit
     mkdir -p "$2"
     t=$(mktemp -d "${TMPDIR:-/tmp}/fx-flatpak.XXXXXX")
-    fx_unsigned_repo "$t" "$1/build/$id.metainfo.xml" "$id"
+    fx_unsigned_repo "$t" "$1/build/$id.metainfo.xml" "$id" "$1/build/release.conf"
     tar -C "$t" --owner=0 --group=0 --numeric-owner -cf "$2/flatpak-unsigned-repo.tar" repo
     {
         echo "format=1"

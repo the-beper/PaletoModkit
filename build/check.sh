@@ -55,7 +55,7 @@ env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.
 done_step
 
 step "packaging tests"
-for t in ci-changes tarball clean-dist version-bump check-env smoke-test; do
+for t in ci-changes tarball clean-dist version-bump check-env smoke-test release-pins; do
     code=0
     sh "build/tests/$t-test.sh" || code=$?
     case $code in

@@ -34,6 +34,7 @@ expect false true build/release-lib.sh
 expect false true build/release-notes.py
 expect false true build/tests/release-sim.sh build/tests/gh
 expect false true build/release.conf
+expect false true build/flatpak-permissions.txt
 expect false true build/io.github.the_beper.PaletoModkit.yml
 expect false true .github/workflows/release.yml
 expect false true .github/dependabot.yml

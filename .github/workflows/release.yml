@@ -11,13 +11,15 @@ name: Release
 # flatpak, git or network), then signs the new commits and the summary in a keyring in memory (nothing is built or generated
 # there, and no static deltas) and removes it. `finish-flatpak` verifies the signed repository like a client does, makes the
 # static delta from the published head and tries it, and makes the bundle, on a machine that never held the key. Only
-# `publish` can write (the draft release, then gh-pages through a credential helper, then the release). The rules are
-# in docs/release.md, the scripts in build/release-*.sh and flatpak-sign.sh, simulated by
+# `publish` can write (the draft release, then gh-pages through a credential helper, then the release). `ci-gate` waits, with a
+# read-only token, for the green CI run of the tagged commit, so nothing is signed or published for a commit CI did not pass.
+# The rules are in docs/release.md, the scripts in build/release-*.sh and flatpak-sign.sh, simulated by
 # build/tests/release-sim.sh.
 #
 #   validate -> build-linux  \
 #            -> build-flatpak -> verify -> prepare-flatpak -> check-flatpak -> sign-flatpak -> finish-flatpak -> publish
 #            -> check-signing-env -----^ (also needed by check-flatpak and sign-flatpak; finish-flatpak also needs verify and check-flatpak)
+#            -> ci-gate ----------------------------------------------------^ (also needed by publish)
 #            (-> build-windows: slot for M2, below)
 #
 # Jobs that may have a skipped ancestor (build-linux is skipped in publish-flatpak mode) say so with an explicit
@@ -236,6 +238,35 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: build/release-check-env.sh
 
+  # Waits (read-only token, in parallel with the builds) for the CI run of the tagged commit: the push to main, in ci.yml, must end
+  # in success. A tag push waits up to 30 minutes, since the tag can come seconds after the commit. A manual run of mode `release`
+  # looks once (the commit is old, so its run exists or never will), and `publish-flatpak` repairs an old tag whose CI run may be
+  # gone, so it skips the check. sign-flatpak and publish need this job, and build-only has no use for it.
+  ci-gate:
+    needs: validate
+    if: ${{ needs.validate.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read # the checkout of the tagged commit
+      actions: read # the runs of ci.yml
+    env:
+      COMMIT: ${{ needs.validate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: Check the checkout is the validated commit
+        run: build/release-validate.sh --check-head "$COMMIT" --no-submodule
+      - name: Wait for the CI run of the commit
+        if: ${{ env.MODE == 'release' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_WAIT: ${{ github.event_name == 'push' && '1800' || '0' }}
+        run: build/release-ci-gate.sh --commit "$COMMIT"
+
   # Reads the build output and gh-pages, makes the new commits (unsigned) and the summary. No secret, no
   # environment, read-only token: this is where untrusted data is parsed, on a machine that never sees the key.
   prepare-flatpak:
@@ -362,8 +393,8 @@ jobs:
           retention-days: 14
 
   sign-flatpak:
-    needs: [validate, check-signing-env, prepare-flatpak, check-flatpak]
-    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.check-signing-env.result == 'success' && needs.check-flatpak.result == 'success' }}
+    needs: [validate, check-signing-env, ci-gate, prepare-flatpak, check-flatpak]
+    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.check-signing-env.result == 'success' && needs.ci-gate.result == 'success' && needs.check-flatpak.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The key is a secret of this environment only: configure required reviewers and the deployment branches and
@@ -468,8 +499,8 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [validate, verify, finish-flatpak]
-    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.verify.result == 'success' && needs.finish-flatpak.result == 'success' }}
+    needs: [validate, verify, ci-gate, finish-flatpak]
+    if: ${{ !cancelled() && needs.validate.outputs.publish == 'true' && needs.verify.result == 'success' && needs.ci-gate.result == 'success' && needs.finish-flatpak.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

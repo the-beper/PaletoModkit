@@ -255,21 +255,56 @@ push_pages() {
     echo "pushed gh-pages $NEW"
 }
 
-# wait_pages: the site serves release.txt of this tag and build.
+# want_summary COMMIT: repo/summary and repo/summary.sig as the gh-pages commit COMMIT has them, in $TMP/want. Clients read
+# these two files under $SITE_URL/repo/; only their blobs are fetched.
+want_summary() {
+    g=$TMP/sg
+    rm -rf "$g" "$TMP/want"
+    mkdir -p "$TMP/want"
+    git init -q --bare "$g"
+    git -C "$g" remote add origin "$REMOTE"
+    git -C "$g" config remote.origin.promisor true
+    git -C "$g" config remote.origin.partialclonefilter blob:none
+    git -C "$g" fetch -q --depth 1 --filter=blob:none origin refs/heads/gh-pages || die 5 "cannot fetch gh-pages"
+    [ "$(git -C "$g" rev-parse FETCH_HEAD)" = "$1" ] || die 5 "gh-pages is not at $1 any more: another writer changed it"
+    for f in summary summary.sig; do
+        git -C "$g" show "FETCH_HEAD:repo/$f" > "$TMP/want/$f" || die 5 "gh-pages has no repo/$f"
+    done
+    rm -rf "$g"
+}
+
+# served_summary: the site serves repo/summary and repo/summary.sig byte for byte as want_summary read them.
+served_summary() {
+    for f in summary summary.sig; do
+        curl -fsS --max-time 60 "$SITE_URL/repo/$f" 2> /dev/null > "$TMP/served-$f" && cmp -s "$TMP/served-$f" "$TMP/want/$f" || return 1
+    done
+}
+
+# wait_pages: the site serves release.txt of this tag and build, and the summary and its signature of the gh-pages commit. The
+# CDN may serve an older summary for a while after release.txt has changed, so both are polled for until PAGES_WAIT.
 wait_pages() {
     waited=0
     while :; do
-        if curl -fsS "$SITE_URL/release.txt" 2> /dev/null > "$TMP/served.txt" && [ "$(kv_get "$TMP/served.txt" tag)" = "$TAG" ] && [ "$(kv_get "$TMP/served.txt" sums_sha256)" = "$OURS" ]; then
+        if ! { curl -fsS --max-time 60 "$SITE_URL/release.txt" 2> /dev/null > "$TMP/served.txt" && [ "$(kv_get "$TMP/served.txt" tag)" = "$TAG" ] && [ "$(kv_get "$TMP/served.txt" sums_sha256)" = "$OURS" ]; }; then
+            what=$TAG
+        elif ! served_summary; then
+            what="the summary of $TAG"
+        else
             return 0
         fi
-        [ "$waited" -lt "$PAGES_WAIT" ] || die 5 "$SITE_URL does not serve $TAG after ${PAGES_WAIT}s: the draft stays, run the publish job again"
+        [ "$waited" -lt "$PAGES_WAIT" ] || die 5 "$SITE_URL does not serve $what after ${PAGES_WAIT}s: the draft stays, run the publish job again"
         sleep "$PAGES_POLL"
         waited=$((waited + PAGES_POLL))
     done
 }
 
 if [ "$PRERELEASE" = 0 ]; then
-    if [ "$PAGES_NEED" = 1 ]; then push_pages; fi
+    PAGES_COMMIT=$PG_HEAD
+    if [ "$PAGES_NEED" = 1 ]; then
+        push_pages
+        PAGES_COMMIT=$NEW
+    fi
+    want_summary "$PAGES_COMMIT"
     wait_pages
 fi
 

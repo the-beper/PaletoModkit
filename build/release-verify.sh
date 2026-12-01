@@ -4,6 +4,7 @@
 #   release-verify.sh builds --tag T --commit C [--linux DIR] --flatpak DIR --out DIR
 #       DIR of --linux: PaletoModkit-x86_64.tar.gz, .AppImage, .AppImage.zsync, linux-build.txt (nothing else);
 #       DIR of --flatpak: flatpak-unsigned-repo.tar, flatpak-build.txt (nothing else).
+#       The permissions of the built app (its /metadata and xa.metadata) must be those of build/flatpak-permissions.txt.
 #       Writes OUT/release-manifest.txt, the hashes everything later is compared with. Without --linux (the
 #       publish-flatpak mode) only the Flatpak is checked.
 #   release-verify.sh final --tag T --commit C --in DIR --out DIR
@@ -94,6 +95,7 @@ builds)
     extract_repo_tar "$FLATPAK/flatpak-unsigned-repo.tar" "$SCRATCH/u" deltas
     check_unsigned_repo "$SCRATCH/u/repo" "$VERSION"
     [ "$(ostree --repo="$SCRATCH/u/repo" rev-parse "$APP_REF")" = "$(kv_get "$FLATPAK/flatpak-build.txt" app_commit)" ] || die 2 "flatpak-build.txt: another app commit than the repository"
+    check_commit_permissions "$SCRATCH/u/repo" "$APP_REF" "$PKG_DIR/flatpak-permissions.txt"
     mkdir -p "$OUT"
     {
         echo "format=1"

@@ -37,6 +37,8 @@ SDK_COMMIT=$(conf SDK_COMMIT)
 RUST_EXT_COMMIT=$(conf RUST_EXT_COMMIT)
 DOTNET_EXT_COMMIT=$(conf DOTNET_EXT_COMMIT)
 [ -n "$IMAGE" ] || die 2 "FLATPAK_IMAGE is empty in $RELEASE_CONF"
+RUNTIME=$(conf_runtime)
+check_runtime_pins "$ROOT/build/$ID.yml"
 for p in SDK_COMMIT RUST_EXT_COMMIT DOTNET_EXT_COMMIT; do
     eval "v=\$$p"
     if [ -n "$v" ]; then
@@ -83,12 +85,12 @@ git config --global --add safe.directory /src/third_party/codewalker
 mkdir -p /work/flatpak
 export FLATPAK_SYSTEM_DIR=/work/flatpak
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-SDK=org.freedesktop.Sdk//26.08
-RUST=org.freedesktop.Sdk.Extension.rust-stable//26.08
-DOTNET=org.freedesktop.Sdk.Extension.dotnet10//26.08
+SDK=org.freedesktop.Sdk//$FLATPAK_RUNTIME
+RUST=org.freedesktop.Sdk.Extension.rust-stable//$FLATPAK_RUNTIME
+DOTNET=org.freedesktop.Sdk.Extension.dotnet10//$FLATPAK_RUNTIME
 # The app's runtime: the image had it, this installation must get it too (its commit is recorded, not pinned:
 # nothing of it goes into the app).
-PLATFORM=org.freedesktop.Platform//26.08
+PLATFORM=org.freedesktop.Platform//$FLATPAK_RUNTIME
 flatpak install -y --noninteractive flathub "$SDK" "$RUST" "$DOTNET" "$PLATFORM"
 # The build tools at the commits in release.conf, checked, not trusted.
 pin() {
@@ -120,7 +122,7 @@ run_container() {
     choose_engine
     # shellcheck disable=SC2086
     set -- run --rm $PRIV ${CPUS:+--cpus=$CPUS -e JOBS=$CPUS} -e SDK_COMMIT -e RUST_EXT_COMMIT -e DOTNET_EXT_COMMIT \
-        -e "APP_VERSION=$VERSION" -e "BUNDLE=$BUNDLE" -e "BUNDLE_FILE=$BUNDLE_FILE" -e "APP_ID=$ID" --security-opt label=disable \
+        -e "APP_VERSION=$VERSION" -e "FLATPAK_RUNTIME=$RUNTIME" -e "BUNDLE=$BUNDLE" -e "BUNDLE_FILE=$BUNDLE_FILE" -e "APP_ID=$ID" --security-opt label=disable \
         -v "$ROOT":/src -v "$WORK":/work -w /src "$IMAGE" sh -c "$(container_script)"
     "$ENGINE" "$@"
 }

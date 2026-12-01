@@ -1,6 +1,8 @@
 #!/bin/sh
 
 set -eu
+# shellcheck source=/dev/null
+. "$(dirname "$0")/release-lib.sh"
 cd "$(dirname "$0")/.."
 
 commit=41c20aa10819cdb2a4f3ca171758a96d1955c018
@@ -22,6 +24,7 @@ if [ "$(stat -c %u "${HOME:-/nonexistent}" 2>/dev/null || echo none)" != "$(id -
     mkdir -p "$HOME"
 fi
 
+runtime=${FLATPAK_RUNTIME:-$(conf_runtime)}
 work=$PWD/target/nuget-restore
 rm -rf "$work"
 trap 'rm -rf "$work"' EXIT
@@ -29,7 +32,7 @@ mkdir -p "$work/tools" "$work/third_party"
 cp -r tools/cwconv "$work/tools/"
 cp -r third_party/codewalker "$work/third_party/"
 python3 "$script" build/nuget-sources.json "$work/tools/cwconv/paleto-cwconv.csproj" \
-    --runtime linux-x64 --freedesktop 26.08 --dotnet 10 --dotnet-args -p:SelfContained=true
+    --runtime linux-x64 --freedesktop "$runtime" --dotnet 10 --dotnet-args -p:SelfContained=true
 
 if [ "$(tr -d '[:space:]' < build/nuget-sources.json)" = "[]" ]; then
     echo "no NuGet package found: the restore failed" >&2
