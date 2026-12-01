@@ -141,6 +141,37 @@ fn the_delete_confirmation_has_the_padding_title_and_width_of_every_dialog() {
     assert_width(&harness, "delete");
 }
 
+/// The fill colours of the rectangles painted over the whole of `rect` and not much larger: a button's own frame.
+fn frames_of(harness: &Harness<'_, App>, rect: Rect) -> Vec<Color32> {
+    fn collect(shape: &egui::Shape, rect: Rect, out: &mut Vec<Color32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, rect, out)),
+            egui::Shape::Rect(r) if r.fill.a() > 0 && r.rect.expand(2.0).contains_rect(rect) && rect.expand(2.0).contains_rect(r.rect) => out.push(r.fill),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    harness.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, rect, &mut out));
+    out
+}
+
+#[test]
+fn the_close_button_has_no_frame_until_the_pointer_is_over_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = start(dir.path());
+    let ctx = harness.ctx.clone();
+    harness.state_mut().show_info(Some(Info::GettingStarted), &ctx);
+    harness.run_steps(8);
+    let rect = harness.get_by_role_and_label(Role::Button, "✖").rect();
+    assert!(frames_of(&harness, rect).is_empty(), "the close button has a frame before the pointer is over it");
+    harness.get_by_role_and_label(Role::Button, "✖").hover();
+    harness.run_steps(3);
+    let hovered = harness.ctx.global_style().visuals.widgets.hovered.weak_bg_fill;
+    assert!(frames_of(&harness, rect).contains(&hovered), "the close button under the pointer has no hover frame ({hovered:?})");
+    let side = harness.get_by_role_and_label(Role::Button, "✖").rect();
+    assert!((side.width() - side.height()).abs() < 0.5, "the close button is not square: {side:?}");
+}
+
 #[test]
 fn a_titled_dialog_has_a_close_button_as_tall_as_a_control() {
     let dir = tempfile::tempdir().unwrap();

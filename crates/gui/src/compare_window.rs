@@ -93,10 +93,7 @@ impl CompareWindow {
         let mut close = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Compare with original").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let side = ui.spacing().interact_size.y;
-                close = ui.add(egui::Button::new("✖").frame(false).min_size(egui::Vec2::splat(side))).on_hover_text("Close (Esc)").clicked();
-            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = crate::widgets::close_button(ui).clicked());
         });
         ui.separator();
         ui.label(RichText::new(&self.name).strong().size(egui::TextStyle::Heading.resolve(ui.style()).size));
