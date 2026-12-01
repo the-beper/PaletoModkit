@@ -91,6 +91,17 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.9.2-rc.1" date="2026-12-01" type="development">
+      <description>
+        <p>Release candidate: a maintenance release with build attestations for the release files and more checks before a release is signed, with no change in what the app does.</p>
+        <ul>
+          <li>Every release file except SHA256SUMS now has a build attestation: gh attestation verify shows that the release workflow of this repository built it, from this tag (docs/release.md, Artifacts and how to verify them).</li>
+          <li>The built programs are started before the tarball, the AppImage and the Flatpak are packed, so a missing library, a broken converter or a wrong version stops the build.</li>
+          <li>Nothing is signed or published unless CI passed on the tagged commit, and the sandbox permissions of the Flatpak are checked against a reviewed list.</li>
+          <li>sha2 is at 0.11.3, in place of the withdrawn 0.11.2.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.9.1" date="2026-11-27">
       <description>
         <p>A maintenance release: updated libraries and a new place for the build scripts, with no change in what the app does.</p>
