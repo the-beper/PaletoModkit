@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks, on the real files of the tree, what release-validate.sh also checks at tag time: the runtime branch of release.conf,
 # the manifest and the build image is one, the finish-args of the manifest are the allowlist build/flatpak-permissions.txt, and
-# signing and publishing in release.yml need the green CI gate. Then the same checks on altered copies, which must fail.
+# signing and publishing in release.yml need the green CI gate, publish needs the attest job, and attest can write nothing but
+# attestations and holds no environment or secret. Then the same checks on altered copies, which must fail.
 # Needs no flatpak and no ostree; no network.
 #   sh build/tests/release-pins-test.sh
 set -eu
@@ -80,5 +81,31 @@ gate_job() { awk '$0 == "  ci-gate:" { on = 1; next } on && /^  [a-z]/ { exit } 
 expect_ok "the ci-gate job runs release-ci-gate.sh" gate_job "$WF"
 sed '/^  ci-gate:/,/^  [a-z]/s|run: build/release-ci-gate.sh|run: "true"|' "$WF" > "$T/m/wf-gate.yml"
 expect_fail "a ci-gate job that checks nothing" gate_job "$T/m/wf-gate.yml"
+
+# attest: publish needs it and runs only when it succeeded (or was not run: publish-flatpak); the job may write attestations and
+# nothing else, and has no environment and no secret
+job_field() { # JOB FIELD FILE: the first line "    FIELD:" of the job
+    awk -v j="  $1:" -v f="    $2:" '$0 == j { on = 1; next } on && /^  [a-z]/ { on = 0 } on && index($0, f) == 1 { print; exit }' "$3"
+}
+attest_publish_wired() { # FILE
+    case $(job_field publish needs "$1") in *attest*) ;; *) return 1 ;; esac
+    case $(job_field publish if "$1") in *"needs.attest.result == 'success'"*) ;; *) return 1 ;; esac
+}
+attest_job_safe() { # FILE
+    block=$(awk '$0 == "  attest:" { on = 1; next } on && /^  [a-z]/ { on = 0 } on { print }' "$1")
+    [ -n "$block" ] || return 1
+    [ "$(printf '%s\n' "$block" | sed -n 's/^      \([a-z-]*\): write.*/\1/p' | LC_ALL=C sort | tr '\n' ' ')" = "attestations id-token " ] || return 1
+    if printf '%s\n' "$block" | grep -Eq 'environment:|secrets\.|write-all'; then return 1; fi
+}
+expect_ok "publish needs the attest job" attest_publish_wired "$WF"
+expect_ok "the attest job writes attestations only" attest_job_safe "$WF"
+sed '/^  publish:/,/^  [a-z]/s/ attest,//' "$WF" > "$T/m/wf-noattest.yml"
+expect_fail "publish without the attest job" attest_publish_wired "$T/m/wf-noattest.yml"
+sed '/^  attest:/,/^  publish:/s/^      contents: read.*/      contents: write/' "$WF" > "$T/m/wf-attest-write.yml"
+expect_fail "attest with write access to the repository" attest_job_safe "$T/m/wf-attest-write.yml"
+sed '/^  attest:/,/^  publish:/s/^    timeout-minutes: 10$/&\n    environment: flatpak-signing/' "$WF" > "$T/m/wf-attest-env.yml"
+expect_fail "attest with an environment" attest_job_safe "$T/m/wf-attest-env.yml"
+sed '/^  attest:/,/^  publish:/s/^    permissions:$/    permissions: write-all\n    x-was-permissions:/' "$WF" > "$T/m/wf-attest-all.yml"
+expect_fail "attest with write-all" attest_job_safe "$T/m/wf-attest-all.yml"
 
 exit "$fail"

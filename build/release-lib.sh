@@ -3,9 +3,9 @@
 # repository, the GitHub CLI wrappers and the checks of OSTree repositories and archives.
 # Exit codes of every release script: 0 ok or nothing to do; 1 usage or internal error; 2 validation (format,
 # mismatch, missing file, checksum, structure); 3 policy refusal (downgrade, same tag with another commit or
-# content, Flatpak identity change); 4 signing (secret missing, wrong key, gpg or ostree failure); 5 remote
-# conflict or unreadable remote (lease lost, gh-pages missing, tag moved, several releases for one tag, Pages ahead
-# of the release, gh-pages below the published release, GitHub answer missing or malformed).
+# content, Flatpak identity change); 4 signing (secret missing, wrong key, gpg or ostree failure, a release file without a
+# valid build attestation); 5 remote conflict or unreadable remote (lease lost, gh-pages missing, tag moved, several releases
+# for one tag, Pages ahead of the release, gh-pages below the published release, GitHub answer missing or malformed).
 #   RELEASE_CONF  the pins file (default: release.conf next to the scripts)
 #   REMOTE        git URL of the repository (default: https://github.com/$GITHUB_REPOSITORY.git)
 #   GH_REPO, GH_TOKEN  for the gh wrappers; the token never goes in a URL, a git config or a command line
@@ -124,6 +124,11 @@ job_output() { [ -z "${GITHUB_OUTPUT:-}" ] || echo "$1=$2" >> "$GITHUB_OUTPUT"; 
 check_pinned() {
     is_hex "$2" 64 || die 2 "$3: the job that made it pinned no SHA-256 (it is empty or not a hash): nothing is trusted"
     [ "$(sha256_of "$1")" = "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ] || die 2 "$3 is not the file the job that made it pinned"
+}
+# check_run_records MANIFEST SIGNED: the two records are the files that the jobs that made them pinned.
+check_run_records() {
+    check_pinned "$1" "${MANIFEST_SHA256:-}" release-manifest.txt
+    check_pinned "$2" "${SIGNED_SHA256:-}" flatpak-signed.txt
 }
 
 # ---- small files ----------------------------------------------------------------------------------------------
@@ -336,6 +341,12 @@ gh_upload() {
     t=$1
     shift
     gh release upload "$t" "$@" --clobber
+}
+# gh_attest_verify FILE SOURCE_DIGEST SOURCE_REF: FILE has a build attestation of this repository, made by release.yml at that commit and
+# ref (the commit and ref of the run that attested it: the tag for a tag push, main for a manual run). --cert-identity is an exact
+# match of the signing workflow and its ref; --signer-workflow would be a prefix match.
+gh_attest_verify() {
+    gh attestation verify "$1" --repo "$GH_REPO" --cert-identity "https://github.com/$GH_REPO/.github/workflows/release.yml@$3" --source-digest "$2" --source-ref "$3"
 }
 gh_delete_asset() { gh api -X DELETE "repos/$GH_REPO/releases/assets/$1"; }
 gh_delete_release() { gh api -X DELETE "repos/$GH_REPO/releases/$1"; }

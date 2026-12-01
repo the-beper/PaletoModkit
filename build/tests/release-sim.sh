@@ -154,6 +154,8 @@ job_validate() { # RUN TAG MODE [EVENT]
         sha=$(git -C "$d/src" rev-parse origin/main)
         ref=refs/heads/main
     fi
+    echo "$sha" > "$d/gh-sha"
+    echo "$ref" > "$d/gh-ref"
     : > "$d/validate.out"
     run "$d/validate.log" in_dir "$d/src" env GITHUB_OUTPUT="$d/validate.out" GITHUB_SHA="$sha" GITHUB_REF="$ref" BOOTSTRAP="$BOOTSTRAP" \
         sh build/release-validate.sh --tag "$2" --mode "$3" --event "$event"
@@ -274,29 +276,57 @@ job_finish() {
         sh build/flatpak-sign.sh --finish $sign_args --manifest "$m" --in "$d/signres" --checked "$d/checked" --work "$ft/finwork" --out "$d/signed"
 }
 
-# signing_jobs RUN: prepare, check, sign and finish in order, stopping at the first that fails (SIGN_FAIL names it); sign.log has all their logs
+# signing_jobs RUN: prepare, check, sign, finish and attest in order, stopping at the first that fails (SIGN_FAIL names it); sign.log has the logs of the first four
 SIGN_FAIL=""
 signing_jobs() {
     SIGN_FAIL=""
     rm -f "$LIVE/runs/$1"/sign-*.log
-    for j in prepare check sign finish; do
+    for j in prepare check sign finish attest; do
         "job_$j" "$1"
         [ "$RC" = 0 ] || { SIGN_FAIL=$j; break; }
     done
     cat "$LIVE/runs/$1"/sign-prepare.log "$LIVE/runs/$1"/sign-check.log "$LIVE/runs/$1"/sign-unpack.log "$LIVE/runs/$1"/sign-sign.log "$LIVE/runs/$1"/sign-finish.log > "$LIVE/runs/$1/sign.log" 2> /dev/null || true
 }
 
+# stage_in RUN DIR: the artifacts of the earlier jobs in one folder, as the attest and publish jobs download them
+stage_in() {
+    d=$LIVE/runs/$1
+    rm -rf "$2"
+    mkdir -p "$2"
+    [ ! -d "$d/linux" ] || cp "$d"/linux/PaletoModkit-x86_64.* "$2/"
+    cp "$d/verified/release-manifest.txt" "$2/"
+    cp "$d"/signed/* "$2/"
+}
+
+# job_attest RUN: the files that the records pin, checked and then signed (a line of the stub per file, as the action would sign them).
+# ATTEST_NONE=1 signs nothing, ATTEST_DROP=NAME leaves that file out, ATTEST_REF=REF signs for another ref than the run's.
+job_attest() {
+    d=$LIVE/runs/$1
+    RC=0
+    [ "$(kv "$d/validate.out" build_linux)" = true ] || return 0
+    rm -rf "$d/attest"
+    stage_in "$1" "$d/in-attest"
+    : > "$d/attest.gho"
+    run "$d/attest.log" in_dir "$d/build" env RUNNER_TEMP="$SIM/rt/$1" MANIFEST_SHA256="$(kv "$d/verify.gho" manifest_sha256)" SIGNED_SHA256="$(kv "$d/finish.gho" signed_sha256)" GITHUB_OUTPUT="$d/attest.gho" \
+        sh build/release-verify.sh files --tag "$(kv "$d/validate.out" tag)" --commit "$(kv "$d/validate.out" commit)" --in "$d/in-attest" --out "$d/attest"
+    [ "$RC" = 0 ] || return 0
+    [ -z "${ATTEST_NONE:-}" ] || return 0
+    [ "$(kv "$d/attest.gho" attest_count)" = "$(find "$d/attest" -type f | wc -l)" ] || { RC=1; echo "attest_count is not the number of files" >> "$d/attest.log"; return 0; }
+    for f in "$d"/attest/*; do
+        [ -f "$f" ] || continue
+        [ "$(basename "$f")" != "${ATTEST_DROP:-}" ] || continue
+        echo "$(sha256sum "$f" | cut -d' ' -f1) $(cat "$d/gh-sha") ${ATTEST_REF:-$(cat "$d/gh-ref")}" >> "$GH_STUB_DIR/attestations"
+    done
+}
+
 job_publish() { # RUN MODE
     d=$LIVE/runs/$1
     mode=${2:-release}
-    rm -rf "$d/in"
-    mkdir -p "$d/in"
-    [ ! -d "$d/linux" ] || cp "$d"/linux/PaletoModkit-x86_64.* "$d/in/"
-    cp "$d/verified/release-manifest.txt" "$d/in/"
-    cp "$d"/signed/* "$d/in/"
+    stage_in "$1" "$d/in"
     boot=""
     [ "$BOOTSTRAP" != true ] || boot=--bootstrap
-    run "$d/publish.log" in_dir "$d/build" env RUNNER_TEMP="$SIM/rt/$1" MANIFEST_SHA256="$(kv "$d/verify.gho" manifest_sha256)" SIGNED_SHA256="$(kv "$d/finish.gho" signed_sha256)" PAGES_WAIT=3 PAGES_POLL=1 RELEASE_WAIT=6 RELEASE_POLL=1 GITHUB_RUN_ID="$1" GITHUB_RUN_ATTEMPT=1 \
+    run "$d/publish.log" in_dir "$d/build" env RUNNER_TEMP="$SIM/rt/$1" MANIFEST_SHA256="$(kv "$d/verify.gho" manifest_sha256)" SIGNED_SHA256="$(kv "$d/finish.gho" signed_sha256)" PAGES_WAIT=3 PAGES_POLL=1 ATTEST_POLL=0 RELEASE_WAIT=6 RELEASE_POLL=1 GITHUB_RUN_ID="$1" GITHUB_RUN_ATTEMPT=1 \
+        GITHUB_SHA="$(cat "$d/gh-sha")" GITHUB_REF="$(cat "$d/gh-ref")" \
         sh build/release-publish.sh --mode "$mode" --tag "$(kv "$d/validate.out" tag)" --commit "$(kv "$d/validate.out" commit)" --in "$d/in" $boot
 }
 
@@ -2635,6 +2665,123 @@ sc_ci_gate_decoys() {
     ci_gate 1
     assert_rc "the real run is green among decoys" 0
 }
+# ---- the attestations: publish makes a release public only for files that the attest job signed ------------------------------
+
+# attest_files RUN: runs `release-verify.sh files` on the artifacts of a run, with the hashes the jobs pinned; sets RC, output in $d/af
+attest_files() {
+    d=$LIVE/runs/$1
+    stage_in "$1" "$d/in-af"
+    rm -rf "$d/af"
+    : > "$d/af.gho"
+    run "$d/af.log" in_dir "$d/build" env MANIFEST_SHA256="${AF_MANIFEST:-$(kv "$d/verify.gho" manifest_sha256)}" SIGNED_SHA256="${AF_SIGNED:-$(kv "$d/finish.gho" signed_sha256)}" GITHUB_OUTPUT="$d/af.gho" \
+        sh build/release-verify.sh files --tag "$(kv "$d/validate.out" tag)" --commit "$(kv "$d/validate.out" commit)" --in "$d/in-af" --out "$d/af"
+}
+
+sc_attest_publish() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    pipeline 1 v1.6.0 release
+    assert_rc "pipeline" 0
+    assert_eq "failed job" "" "$PIPE_FAIL"
+    d=$LIVE/runs/1
+    commit=$(kv "$d/validate.out" commit)
+    assert_eq "files that the attest job copied and signed" 4 "$(find "$d/attest" -type f | wc -l)"
+    assert_eq "attest_count" 4 "$(kv "$d/attest.gho" attest_count)"
+    assert_eq "attestations of this run (the tag commit, the tag)" 4 "$(grep -c " $commit refs/tags/v1.6.0\$" "$GH_STUB_DIR/attestations")"
+    # the call: every file, this repository, release.yml, the commit and ref of the run
+    for f in PaletoModkit-x86_64.tar.gz PaletoModkit-x86_64.AppImage PaletoModkit-x86_64.AppImage.zsync PaletoModkit-x86_64.flatpak; do
+        grep -q "^attestation verify .*/$f --repo $GH_REPO --cert-identity https://github.com/$GH_REPO/.github/workflows/release.yml@refs/tags/v1.6.0 --source-digest $commit --source-ref refs/tags/v1.6.0\$" "$GH_STUB_DIR/log" ||
+            fail "no verification of $f with the expected flags"
+    done
+    grep -q "SHA256SUMS --repo" "$GH_STUB_DIR/log" && fail "SHA256SUMS was verified, it is not attested"
+    # the files of the attest job are the ones that are published
+    for f in "$d"/attest/*; do
+        cmp -s "$f" "$GH_STUB_DIR/rel/$(stub_rel v1.6.0)/assets/$(basename "$f")" || fail "$(basename "$f") published is not the attested file"
+    done
+    return 0
+}
+
+# a manual run builds the tag from main: the attestation is for main's head, which is not the tagged commit
+sc_attest_dispatch() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    commit_release 1.6.1
+    pipeline 1 v1.6.0 release workflow_dispatch
+    assert_rc "pipeline" 0
+    assert_eq "failed job" "" "$PIPE_FAIL"
+    d=$LIVE/runs/1
+    [ "$(cat "$d/gh-sha")" != "$(kv "$d/validate.out" commit)" ] || fail "the run is not on a newer commit than the tag"
+    assert_eq "attestations of this run (main's head, main)" 4 "$(grep -c " $(cat "$d/gh-sha") refs/heads/main\$" "$GH_STUB_DIR/attestations")"
+    assert_eq "published" false "$(stub_field v1.6.0 draft)"
+}
+
+sc_attest_missing() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    before=$(git -C "$LIVE/origin.git" rev-parse gh-pages)
+    # no attestation, one file without, one signed for another ref: publish stops with the draft in place and gh-pages untouched
+    for how in none zsync ref; do
+        case $how in
+            none) ATTEST_NONE=1 ATTEST_DROP="" ATTEST_REF="" ;;
+            zsync) ATTEST_NONE="" ATTEST_DROP=PaletoModkit-x86_64.AppImage.zsync ATTEST_REF="" ;;
+            ref) ATTEST_NONE="" ATTEST_DROP="" ATTEST_REF=refs/heads/other ;;
+        esac
+        : > "$LIVE/stub/attestations"
+        pipeline 1 v1.6.0 release
+        ATTEST_NONE="" ATTEST_DROP="" ATTEST_REF=""
+        assert_eq "$how: failed job" publish "$PIPE_FAIL"
+        assert_rc "$how: publish" 4
+        assert_log "$LIVE/runs/1/publish.log" "no valid build attestation"
+        assert_eq "$how: still a draft" true "$(stub_field v1.6.0 draft)"
+        assert_eq "$how: gh-pages untouched" "$before" "$(git -C "$LIVE/origin.git" rev-parse gh-pages)"
+        [ -n "$(stub_rel v1.6.0)" ] || fail "$how: the draft is gone"
+        [ "$how" != zsync ] || assert_log "$LIVE/runs/1/publish.log" "AppImage.zsync has no valid"
+    done
+    # the attest job run again, then publish again
+    : > "$LIVE/stub/attestations"
+    job_attest 1
+    assert_rc "attest again" 0
+    job_publish 1 release
+    assert_rc "publish again" 0
+    assert_eq "published" false "$(stub_field v1.6.0 draft)"
+    assert_eq "gh-pages tag" v1.6.0 "$(kv "$LIVE/site/release.txt" tag)"
+}
+
+sc_attest_files() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    pipeline 1 v1.6.0 release push sign
+    assert_eq "failed job" "" "$PIPE_FAIL"
+    d=$LIVE/runs/1
+    attest_files 1
+    assert_rc "files" 0
+    assert_eq "attest_count" 4 "$(kv "$d/af.gho" attest_count)"
+    # a file other than the verified build, a record other than the pinned one, no pin at all
+    cp "$d/signed/PaletoModkit-x86_64.flatpak" "$d/bundle.keep"
+    echo tampered >> "$d/signed/PaletoModkit-x86_64.flatpak"
+    attest_files 1
+    assert_rc "a changed bundle" 2
+    assert_log "$d/af.log" "recorded hash"
+    [ ! -d "$d/af" ] || fail "files of a changed bundle were copied"
+    cp "$d/linux/PaletoModkit-x86_64.tar.gz" "$d/tar.keep"
+    echo tampered >> "$d/linux/PaletoModkit-x86_64.tar.gz"
+    attest_files 1
+    assert_rc "a changed tarball" 2
+    cp "$d/tar.keep" "$d/linux/PaletoModkit-x86_64.tar.gz"
+    cp "$d/bundle.keep" "$d/signed/PaletoModkit-x86_64.flatpak"
+    AF_SIGNED=$(printf 'a%.0s' $(seq 64)) attest_files 1
+    assert_rc "a signed record that is not the pinned one" 2
+    assert_log "$d/af.log" "pinned"
+    # the signing job skipped the tag: nothing to attest, and the job output says so
+    cp "$d/signed/flatpak-signed.txt" "$d/signed.keep"
+    sed -i 's/^skip=.*/skip=1/' "$d/signed/flatpak-signed.txt"
+    grep -q '^skip=1$' "$d/signed/flatpak-signed.txt" || echo "skip=1" >> "$d/signed/flatpak-signed.txt"
+    AF_SIGNED=$(sha256sum "$d/signed/flatpak-signed.txt" | cut -d' ' -f1) attest_files 1
+    assert_rc "a skipped tag" 0
+    assert_eq "attest_count of a skipped tag" 0 "$(kv "$d/af.gho" attest_count)"
+    [ -d "$d/af" ] && [ -z "$(ls -A "$d/af")" ] || fail "a skipped tag has no empty folder of files to attest"
+}
+
 # ---- the world, once ----------------------------------------------------------------------------------------------
 
 make_template() {
@@ -2693,7 +2840,7 @@ gpg_missing gpg_wrong_key gpg_corrupt tampered_signed interrupted_upload listing
 gh_pages_missing another_writer tag_moved legacy_record publish_flatpak sign_fresh_and_verify
 pages_second_key pages_other_key pages_record_unreadable pages_symlink pages_budget sign_secret_env gpg_two_keys lib_checks check_head pages_key_bytes sign_prepared_checks
 pages_hostile_config sign_hostile_prepared sign_hostile_result signed_deltas sign_pins check_split check_compromised forged_skip replay_pages
-runtime_pins permissions_manifest permissions_built build_flatpak_runtime pages_summary ci_gate_result ci_gate_waiting ci_gate_malformed ci_gate_decoys"
+runtime_pins permissions_manifest permissions_built build_flatpak_runtime pages_summary ci_gate_result ci_gate_waiting ci_gate_malformed ci_gate_decoys attest_publish attest_dispatch attest_missing attest_files"
 if [ "${1:-}" = -l ]; then echo "$SCENARIOS" | tr '\n' ' '; echo; exit 0; fi
 
 FAILFILE=$SIM/fails

@@ -12,14 +12,18 @@
 #       PaletoModkit-x86_64.flatpak and the Linux files. The signed repository is pulled like a client does,
 #       with the public key only. Writes OUT with exactly the RELEASE_FILES and SHA256SUMS (only the bundle
 #       when the manifest has no Linux files).
+#   release-verify.sh files --tag T --commit C --in DIR --out DIR
+#       DIR of --in: as for final. The attest job: no ostree, gpg or tar. The two records must be the files the jobs pinned
+#       (MANIFEST_SHA256 and SIGNED_SHA256) and the release files must have the hashes they record; OUT gets a copy of those files
+#       (the ones that are published), and with GITHUB_OUTPUT set attest_count says how many (0: the signing job skipped the tag).
 # With GITHUB_OUTPUT set, "builds" writes manifest_sha256 (the hash of release-manifest.txt) to it: the later jobs get the
 # manifest as a run artifact, which a compromised job could replace, and check it against this job output.
-# Needs ostree, gpg (the public key only), tar. Exit codes: see release-lib.sh.
+# builds and final need ostree, gpg (the public key only) and tar. Exit codes: see release-lib.sh.
 set -eu
 # shellcheck source=/dev/null
 . "$(dirname "$0")/release-lib.sh"
 
-[ $# -ge 1 ] || die 1 "usage: $0 builds|final ..."
+[ $# -ge 1 ] || die 1 "usage: $0 builds|final|files ..."
 CMD=$1
 shift
 TAG="" COMMIT="" LINUX="" FLATPAK="" IN="" OUT=""
@@ -55,6 +59,43 @@ only_files() {
     have=$(cd "$d" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)
     want=$(printf '%s\n' "$@" | LC_ALL=C sort)
     [ "$have" = "$want" ] || die 2 "$d holds other files than: $*"
+}
+
+# run_records: the records M and S of IN are for this tag and commit.
+run_records() {
+    [ -f "$M" ] && [ -f "$S" ] || die 2 "release-manifest.txt or flatpak-signed.txt is missing in $IN"
+    for f in "$M" "$S"; do
+        [ "$(kv_get "$f" tag)" = "$TAG" ] && [ "$(kv_get "$f" commit)" = "$COMMIT" ] || die 2 "$f is not for $TAG at $COMMIT"
+    done
+}
+
+# check_run_files: the bundle and, when the manifest has Linux files, the three Linux files of IN have the hashes that the records
+# hold; sets linux and files (the names of the release files, the bundle only without Linux files).
+check_run_files() {
+    linux=$(kv_get "$M" linux)
+    [ -f "$IN/$BUNDLE_FILE" ] && [ ! -L "$IN/$BUNDLE_FILE" ] || die 2 "$IN/$BUNDLE_FILE is missing"
+    [ "$(sha256_of "$IN/$BUNDLE_FILE")" = "$(kv_get "$S" bundle_sha256)" ] || die 2 "the Flatpak bundle does not have the recorded hash"
+    [ "$(stat -c %s "$IN/$BUNDLE_FILE")" = "$(kv_get "$S" bundle_size)" ] || die 2 "the Flatpak bundle does not have the recorded size"
+    if [ "$linux" = 1 ]; then
+        for f in "$TARBALL:tarball_sha256" "$APPIMAGE:appimage_sha256" "$ZSYNC:zsync_sha256"; do
+            [ -f "$IN/${f%%:*}" ] && [ ! -L "$IN/${f%%:*}" ] || die 2 "$IN/${f%%:*} is missing"
+            [ "$(sha256_of "$IN/${f%%:*}")" = "$(kv_get "$M" "${f##*:}")" ] || die 2 "${f%%:*} is not the verified build"
+        done
+        files=$(conf RELEASE_FILES)
+        [ -n "$files" ] || die 2 "RELEASE_FILES is empty"
+    else
+        files=$BUNDLE_FILE
+    fi
+}
+
+# copy_run_files: OUT holds a copy of the release files, and nothing else.
+copy_run_files() {
+    rm -rf "$OUT"
+    mkdir -p "$OUT"
+    for f in $files; do
+        [ -f "$IN/$f" ] && [ ! -L "$IN/$f" ] || die 2 "$IN/$f is missing (RELEASE_FILES)"
+        cp "$IN/$f" "$OUT/$f"
+    done
 }
 
 check_buildfile() { # FILE: format, version and commit of a build description
@@ -125,20 +166,15 @@ final)
     [ -n "$IN" ] || die 1 "--in is needed"
     M=$IN/release-manifest.txt
     S=$IN/flatpak-signed.txt
-    [ -f "$M" ] && [ -f "$S" ] || die 2 "release-manifest.txt or flatpak-signed.txt is missing in $IN"
-    for f in "$M" "$S"; do
-        [ "$(kv_get "$f" tag)" = "$TAG" ] && [ "$(kv_get "$f" commit)" = "$COMMIT" ] || die 2 "$f is not for $TAG at $COMMIT"
-    done
+    run_records
     [ "$(kv_get "$S" skip)" != 1 ] || die 2 "the signing job skipped $TAG: there is nothing to verify"
     [ "$(kv_get "$S" unsigned_tar_sha256)" = "$(kv_get "$M" flatpak_unsigned_tar_sha256)" ] || die 2 "the signed repository does not come from the verified build"
-    linux=$(kv_get "$M" linux)
     for f in flatpak-signed-repo.tar flatpak-pubkey.gpg "$BUNDLE_FILE"; do
         [ -f "$IN/$f" ] && [ ! -L "$IN/$f" ] || die 2 "$IN/$f is missing"
     done
     [ "$(sha256_of "$IN/flatpak-pubkey.gpg")" = "$(kv_get "$S" pubkey_sha256)" ] || die 2 "flatpak-pubkey.gpg does not have the recorded hash (pubkey_sha256): its bytes go into the files users add the repository with"
     [ "$(sha256_of "$IN/flatpak-signed-repo.tar")" = "$(kv_get "$S" repo_tar_sha256)" ] || die 2 "flatpak-signed-repo.tar does not have the recorded hash"
-    [ "$(sha256_of "$IN/$BUNDLE_FILE")" = "$(kv_get "$S" bundle_sha256)" ] || die 2 "the Flatpak bundle does not have the recorded hash"
-    [ "$(stat -c %s "$IN/$BUNDLE_FILE")" = "$(kv_get "$S" bundle_size)" ] || die 2 "the Flatpak bundle does not have the recorded size"
+    check_run_files
     fpr=$(pubkey_fpr "$IN/flatpak-pubkey.gpg")
     want=$(conf_hex FLATPAK_KEY_FPR 40 | tr 'a-f' 'A-F')
     [ "$fpr" = "$want" ] || die 2 "flatpak-pubkey.gpg is the key ${fpr:-unknown}, not $want"
@@ -151,22 +187,7 @@ final)
     [ "$(ostree --repo="$R" rev-parse "$DEBUG_REF")" = "$(kv_get "$S" debug_commit)" ] || die 2 "the Debug commit is not the recorded one"
     [ "$(content_sum "$R" "$APP_REF")" = "$(kv_get "$M" flatpak_app_content)" ] || die 2 "the signed app content is not the verified build's"
     [ "$(content_sum "$R" "$DEBUG_REF")" = "$(kv_get "$M" flatpak_debug_content)" ] || die 2 "the signed Debug content is not the verified build's"
-    if [ "$linux" = 1 ]; then
-        for f in "$TARBALL:tarball_sha256" "$APPIMAGE:appimage_sha256" "$ZSYNC:zsync_sha256"; do
-            [ -f "$IN/${f%%:*}" ] && [ ! -L "$IN/${f%%:*}" ] || die 2 "$IN/${f%%:*} is missing"
-            [ "$(sha256_of "$IN/${f%%:*}")" = "$(kv_get "$M" "${f##*:}")" ] || die 2 "${f%%:*} is not the verified build"
-        done
-        files=$(conf RELEASE_FILES)
-        [ -n "$files" ] || die 2 "RELEASE_FILES is empty"
-    else
-        files=$BUNDLE_FILE
-    fi
-    rm -rf "$OUT"
-    mkdir -p "$OUT"
-    for f in $files; do
-        [ -f "$IN/$f" ] && [ ! -L "$IN/$f" ] || die 2 "$IN/$f is missing (RELEASE_FILES)"
-        cp "$IN/$f" "$OUT/$f"
-    done
+    copy_run_files
     if [ "$linux" = 1 ]; then
         # shellcheck disable=SC2086
         (cd "$OUT" && sha256sum -- $files | LC_ALL=C sort -k2 > SHA256SUMS && sha256sum --strict -c SHA256SUMS > /dev/null) || die 2 "SHA256SUMS does not check"
@@ -174,6 +195,25 @@ final)
         [ "$(wc -l < "$OUT/SHA256SUMS")" = "$(printf '%s\n' $files | wc -l)" ] || die 2 "SHA256SUMS has not one line per file"
     fi
     echo "verified the release files of $TAG"
+    ;;
+files)
+    [ -n "$IN" ] || die 1 "--in is needed"
+    M=$IN/release-manifest.txt
+    S=$IN/flatpak-signed.txt
+    [ -f "$M" ] && [ -f "$S" ] || die 2 "release-manifest.txt or flatpak-signed.txt is missing in $IN"
+    check_run_records "$M" "$S"
+    run_records
+    if [ "$(kv_get "$S" skip)" = 1 ]; then
+        rm -rf "$OUT"
+        mkdir -p "$OUT"
+        job_output attest_count 0
+        echo "the signing job skipped $TAG: there is nothing to attest"
+        exit 0
+    fi
+    check_run_files
+    copy_run_files
+    job_output attest_count "$(printf '%s\n' $files | wc -l)"
+    echo "checked the release files of $TAG against the pinned records"
     ;;
 *) die 1 "unknown command $CMD" ;;
 esac
