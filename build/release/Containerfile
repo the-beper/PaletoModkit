@@ -1,0 +1,7 @@
+# The image for simulate.sh and repo-test.sh on a host without ostree: Ubuntu 24.04 with the flatpak,
+# ostree and shellcheck of the CI runner, with dash as sh.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        flatpak ostree gpg gpg-agent git jq tar curl python3 shellcheck \
+    && rm -rf /var/lib/apt/lists/*

@@ -1,6 +1,6 @@
 # Release and recovery
 
-For the maintainer who cuts releases and fixes them when they fail. The workflow is [`.github/workflows/release.yml`](../.github/workflows/release.yml); the scripts are in [`build/`](../build) (see [development.md](development.md#packaging) for what each one does). The pins are in [`build/release.conf`](../build/release.conf).
+For the maintainer who cuts releases and fixes them when they fail. The workflow is [`.github/workflows/release.yml`](../.github/workflows/release.yml); the scripts are in [`build/release/`](../build/release) and [`build/flatpak/`](../build/flatpak) (see [development.md](development.md#packaging) for what each one does). The pins are in [`build/release/release.conf`](../build/release/release.conf).
 
 - [One-time setup](#one-time-setup)
 - [Cutting a release](#cutting-a-release)
@@ -39,15 +39,15 @@ These are GitHub settings. Only the maintainer can change them, from the web pag
 
 ## Cutting a release
 
-The tag must point to a commit that is on `main`. `release-validate.sh` refuses anything else.
+The tag must point to a commit that is on `main`. `validate.sh` refuses anything else.
 
-1. Bump the version to `X.Y.Z` (or `X.Y.Z-rc.N` for a candidate) with `build/version-bump.sh X.Y.Z NOTES`, on a branch with no other uncommitted change to these files. `NOTES` is a plain text file (no markup): the first line is the summary, every other line an item `- text`. The script refuses a version that is not above the current one and the newest release tag of this clone (run `git fetch --tags` first), and a new `<release>` without notes; a version that follows candidates of the same `X.Y.Z` replaces their entries and, when `NOTES` is left out, keeps their notes (a stable version drops the "Release candidate: " opening of the summary). It changes the three places the check compares with the tag, and never commits:
+1. Bump the version to `X.Y.Z` (or `X.Y.Z-rc.N` for a candidate) with `build/release/version-bump.sh X.Y.Z NOTES`, on a branch with no other uncommitted change to these files. `NOTES` is a plain text file (no markup): the first line is the summary, every other line an item `- text`. The script refuses a version that is not above the current one and the newest release tag of this clone (run `git fetch --tags` first), and a new `<release>` without notes; a version that follows candidates of the same `X.Y.Z` replaces their entries and, when `NOTES` is left out, keeps their notes (a stable version drops the "Release candidate: " opening of the summary). It changes the three places the check compares with the tag, and never commits:
 
    | File | What |
    | :--- | :--- |
    | `Cargo.toml` | `[workspace.package] version`. Every crate must use `version.workspace = true`. |
    | `Cargo.lock` | Every `paleto-*` package at the same version. |
-   | `build/io.github.the_beper.PaletoModkit.metainfo.xml` | A new first `<release version="X.Y.Z" date="YYYY-MM-DD">`. A candidate needs `type="development"`, a stable release must not have it. A stable release replaces the `<release>` entries of its own candidates: AppStream sorts `X.Y.Z-rc.N` above `X.Y.Z`, and CI's `appstreamcli validate` fails with `releases-not-in-order`. The items of its `<ul>` become the notes of the GitHub release (`build/release-notes.py`, with a "Full Changelog" link to the next older `<release>`); the `<p>` is only for software centers. |
+   | `data/io.github.the_beper.PaletoModkit.metainfo.xml` | A new first `<release version="X.Y.Z" date="YYYY-MM-DD">`. A candidate needs `type="development"`, a stable release must not have it. A stable release replaces the `<release>` entries of its own candidates: AppStream sorts `X.Y.Z-rc.N` above `X.Y.Z`, and CI's `appstreamcli validate` fails with `releases-not-in-order`. The items of its `<ul>` become the notes of the GitHub release (`build/release/release-notes.py`, with a "Full Changelog" link to the next older `<release>`); the `<p>` is only for software centers. |
 
 2. Get it onto `main`, through a pull request or a direct push. CI runs on the push to `main` either way.
 3. Tag the commit at the head of `main` and push the tag:
@@ -70,7 +70,7 @@ A release candidate becomes a GitHub prerelease. It never touches `gh-pages`, an
 
 To try the builds without publishing, start the workflow by hand from `main` with the tag and `mode: build-only` (the default). The graph ends at `verify`.
 
-A manual run checks out the tag and runs the scripts of that tag from `build/`, the folder the workflow on `main` names. Tags up to v1.9.0 keep them in `packaging/`, so every manual mode (`build-only`, `publish-flatpak`, the bootstrap of [Broken gh-pages](#broken-gh-pages)) fails in `validate` for them. A manual `release` run of a tag that predates the `ci-gate` and `attest` jobs (v1.9.1 and older) fails in them: that tag lacks their scripts.
+A manual run checks out the tag and runs the scripts of that tag from `build/release/` and `build/flatpak/`, the folders the workflow on `main` names. Tags up to v1.9.2 keep them elsewhere (`packaging/` up to v1.9.0, then `build/` with other names), so every manual mode (`build-only`, `publish-flatpak`, the bootstrap of [Broken gh-pages](#broken-gh-pages)) fails in `validate` for them. A manual `release` run of a tag that predates the `ci-gate` and `attest` jobs (v1.9.1 and older) fails in them: that tag lacks their scripts.
 
 ## The job graph
 
@@ -79,17 +79,17 @@ Every job checks out the commit the tag points to. Nothing comes from `main`. On
 | Job | Runs on | What it does | Secret or write access |
 | :--- | :--- | :--- | :--- |
 | `validate` | ubuntu-24.04 | Checks the tag, the versions in the three files, the submodule, the pins and the downgrade rules. Decides the plan: `build`, `publish` or `noop`. | none |
-| `ci-gate` | ubuntu-24.04 | `release-ci-gate.sh`: waits, in parallel with the builds, for the CI run of the tagged commit (`ci.yml`, event push, branch `main`, the newest run of that commit) to succeed. A tag push waits up to 30 minutes; a manual `release` run looks once; `publish-flatpak` skips the wait and `build-only` the job. Exit codes: [Partial failures](#partial-failures). `sign-flatpak` and `publish` need it. | none (read-only token, `actions: read`) |
+| `ci-gate` | ubuntu-24.04 | `ci-gate.sh`: waits, in parallel with the builds, for the CI run of the tagged commit (`ci.yml`, event push, branch `main`, the newest run of that commit) to succeed. A tag push waits up to 30 minutes; a manual `release` run looks once; `publish-flatpak` skips the wait and `build-only` the job. Exit codes: [Partial failures](#partial-failures). `sign-flatpak` and `publish` need it. | none (read-only token, `actions: read`) |
 | `build-linux` | ubuntu-22.04 | `cargo test --locked`, then `build-release.sh`: tarball, AppImage and `.zsync`. Skipped in `publish-flatpak` mode. | none |
 | `build-flatpak` | ubuntu-24.04 | `build-flatpak.sh` with `EXPORT_REPO=1`: the unsigned OSTree repository, in the pinned Flathub image. | none |
-| `verify` | ubuntu-24.04 | `release-verify.sh builds`: structure and hashes of everything built; writes `release-manifest.txt`. | none |
-| `check-signing-env` | ubuntu-24.04 | `release-check-env.sh`: fails unless the environment `flatpak-signing` exists with a required reviewer and deployments limited to selected branches and tags. A job that names a missing environment makes GitHub create it unprotected, so this runs in a job without `environment:`, in parallel with the builds; `prepare-flatpak`, `check-flatpak` and `sign-flatpak` need it. | none (read-only token) |
+| `verify` | ubuntu-24.04 | `verify.sh builds`: structure and hashes of everything built; writes `release-manifest.txt`. | none |
+| `check-signing-env` | ubuntu-24.04 | `check-env.sh`: fails unless the environment `flatpak-signing` exists with a required reviewer and deployments limited to selected branches and tags. A job that names a missing environment makes GitHub create it unprotected, so this runs in a job without `environment:`, in parallel with the builds; `prepare-flatpak`, `check-flatpak` and `sign-flatpak` need it. | none (read-only token) |
 | `prepare-flatpak` | ubuntu-24.04 | Reads the build and `gh-pages` (the untrusted data), checks the version rules, adds the new unsigned commits on top of the published repository, makes the summary. `flatpak-prepared.txt` names the commit of every head, and its hash is the job output `prepared_sha256`. Refuses a published `repo/config` other than the four expected lines (exit 2). | none |
-| `check-flatpak` | ubuntu-24.04 | Everything that is read before the key, on a machine that never sees it. Fetches and verifies `gh-pages` again and runs `flatpak-sign.sh --check-prepared`: mode, `repo/config`, refs, the content checksums of the app and Debug commits against `release-manifest.txt` from `verify`, and for every new commit its parent (the published head), ref binding, exactly the expected metadata keys, `xa.ref`, `xa.metadata` and the sizes of the verified build, subject and body, absence of a detached signature and date (not before its parent, not more than an hour ahead). The other heads must be byte for byte the published ones, and a release candidate is only checked against a repository of its own (`--fresh`). It deletes the old summary files and static deltas. It requires the pin of `prepare-flatpak` on `flatpak-prepared.txt` and that every head is the commit that file names. Then it makes a tar of the checked repository from a plain tree (its own, not the preparation's) and a record, `flatpak-check-result.txt`, with the hash of the tar, the sign list and the base. The hash of the record and the id of the artifact are its job outputs. | none (read-only token) |
+| `check-flatpak` | ubuntu-24.04 | Everything that is read before the key, on a machine that never sees it. Fetches and verifies `gh-pages` again and runs `sign-repo.sh --check-prepared`: mode, `repo/config`, refs, the content checksums of the app and Debug commits against `release-manifest.txt` from `verify`, and for every new commit its parent (the published head), ref binding, exactly the expected metadata keys, `xa.ref`, `xa.metadata` and the sizes of the verified build, subject and body, absence of a detached signature and date (not before its parent, not more than an hour ahead). The other heads must be byte for byte the published ones, and a release candidate is only checked against a repository of its own (`--fresh`). It deletes the old summary files and static deltas. It requires the pin of `prepare-flatpak` on `flatpak-prepared.txt` and that every head is the commit that file names. Then it makes a tar of the checked repository from a plain tree (its own, not the preparation's) and a record, `flatpak-check-result.txt`, with the hash of the tar, the sign list and the base. The hash of the record and the id of the artifact are its job outputs. | none (read-only token) |
 | `sign-flatpak` | ubuntu-24.04 | Needs `check-flatpak` and `ci-gate`, so the approval is asked for after the checks, not before. Downloads the artifact by the pinned id, then `--unpack`, a step of its own without the key and without ostree, gpg, flatpak, git or network: the hash of the record against the job output of `check-flatpak` and the one of `prepared.txt` against the job output of `prepare-flatpak`, the hashes of the tar and the sign list against the record, the sign list and the refs and commit objects in the tar against `prepared.txt` (every head: the SHA-256 of its commit object is its id; the list names only those commits, none has detached metadata of its own, and the detached metadata files are exactly the described ones), the member names of the tar (only `config`, `objects` named like an archive repository's, `refs` and an empty `tmp`: no summary, state or lock), the config; the tar is unpacked into an empty folder. Then `--sign` (the only step with the key) signs only the new heads and the summary, and fails if a head moved. With the key it reads the commit objects (`ostree gpg-sign`) and the config, refs and commit metadata (`flatpak build-update-repo --no-update-appstream`), and no file of the app. It builds nothing and makes no bundle. | environment `flatpak-signing` (approval) |
 | `finish-flatpak` | ubuntu-24.04 | Verifies the signed repository with the public key only, on a machine that never held the key: config, the keys of the summary (an allowlist), the parents from `base.txt` of `check-flatpak`. With a published head to continue (not the first publication, not a release candidate) it makes the static delta from the published app commit to the new one, and tries it like a client with only the public key: in a scratch repository it pulls the published commit, then the new one with static deltas required; the result must be the verified build. The summary files and every other name of the repository must be unchanged, and exactly one delta and its index must exist. Builds the bundle. | none (read-only, no environment) |
-| `attest` | ubuntu-24.04 | Needs `verify` and `finish-flatpak`. `release-verify.sh files` checks the release files (the three Linux files and the bundle) against `release-manifest.txt` and `flatpak-signed.txt`, which must be the pinned ones: hashes only, nothing is unpacked, and there is no ostree or gpg. Then `actions/attest` signs one build attestation whose subjects are those files. With nothing to upload (the signing job skipped the tag) it attests nothing. Not run in `publish-flatpak` mode, which uploads no release file. | `id-token: write` and `attestations: write`; no environment, no secret |
-| `publish` | ubuntu-24.04 | Needs `finish-flatpak`, `ci-gate` and `attest`. `release-publish.sh`: the draft release with its files, then `gh attestation verify` for each of them (exit 4, draft kept, when one has no attestation of this workflow at this commit and ref), then `gh-pages`, then the release itself. One at a time (`concurrency: release-publish`). | `contents: write`, `attestations: read` |
+| `attest` | ubuntu-24.04 | Needs `verify` and `finish-flatpak`. `verify.sh files` checks the release files (the three Linux files and the bundle) against `release-manifest.txt` and `flatpak-signed.txt`, which must be the pinned ones: hashes only, nothing is unpacked, and there is no ostree or gpg. Then `actions/attest` signs one build attestation whose subjects are those files. With nothing to upload (the signing job skipped the tag) it attests nothing. Not run in `publish-flatpak` mode, which uploads no release file. | `id-token: write` and `attestations: write`; no environment, no secret |
+| `publish` | ubuntu-24.04 | Needs `finish-flatpak`, `ci-gate` and `attest`. `publish.sh`: the draft release with its files, then `gh attestation verify` for each of them (exit 4, draft kept, when one has no attestation of this workflow at this commit and ref), then `gh-pages`, then the release itself. One at a time (`concurrency: release-publish`). | `contents: write`, `attestations: read` |
 
 Jobs that parse untrusted data (`verify`, `prepare-flatpak`, `check-flatpak`, `finish-flatpak`) run on other virtual machines than the one with the key. The one that signs only unpacks a tar that `check-flatpak` made and pinned. The Windows build is a slot for a later milestone.
 
@@ -159,7 +159,7 @@ For a manual run the workflow file comes from `main`: put `refs/heads/main` in p
 
 ## Sandbox permissions
 
-The sandbox permissions are reviewed in one file, [`build/flatpak-permissions.txt`](../build/flatpak-permissions.txt): the `finish-args` with the reason for each, and the rule for changing them. The manifest's `finish-args` must equal it as a set: CI (`release-pins-test.sh`) and `release-validate.sh` check that. `release-verify.sh builds` checks that what the built app grants, in its `/metadata` and its `xa.metadata`, maps to exactly those entries; anything the check does not understand is refused. The freedesktop runtime adds no grant of its own today; a runtime that did would make `verify` refuse the build until the allowlist has it.
+The sandbox permissions are reviewed in one file, [`build/flatpak/permissions.txt`](../build/flatpak/permissions.txt): the `finish-args` with the reason for each, and the rule for changing them. The manifest's `finish-args` must equal it as a set: CI (`pins-test.sh`) and `validate.sh` check that. `verify.sh builds` checks that what the built app grants, in its `/metadata` and its `xa.metadata`, maps to exactly those entries; anything the check does not understand is refused. The freedesktop runtime adds no grant of its own today; a runtime that did would make `verify` refuse the build until the allowlist has it.
 
 ## The signing key
 
@@ -169,13 +169,13 @@ The sandbox permissions are reviewed in one file, [`build/flatpak-permissions.tx
 | Private key | Only in the secret `FLATPAK_GPG_PRIVATE_KEY` of the environment `flatpak-signing`, and in an offline backup of the maintainer. Never in the repository, never in the build jobs. |
 | Public key | In `paleto-modkit.flatpakrepo` on GitHub Pages, which every user added the remote with. |
 
-`flatpak-sign.sh --sign` imports the key into a private keyring in memory (`/dev/shm/paleto-gnupg.*`), stops with exit 4 if its fingerprint is not the pinned one, signs, and removes the keyring. An `always()` step runs `--cleanup`, which removes any keyring left over.
+`sign-repo.sh --sign` imports the key into a private keyring in memory (`/dev/shm/paleto-gnupg.*`), stops with exit 4 if its fingerprint is not the pinned one, signs, and removes the keyring. An `always()` step runs `--cleanup`, which removes any keyring left over.
 
 There is no rotation. Clients trust the key in the file they added the remote with, and the scripts refuse any other key (exit 3 in `--prepare` and `--check-prepared`, exit 4 in `--sign`). A new key means a new remote: see [Lost signing key](#lost-signing-key).
 
 ## Draft, gh-pages, publish
 
-`release-publish.sh` always does the same three steps, in this order. After any failure it reads the remote again and continues, replaces or refuses.
+`publish.sh` always does the same three steps, in this order. After any failure it reads the remote again and continues, replaces or refuses.
 
 1. **Draft release.** It creates a draft (no draft is public), uploads `SHA256SUMS` first and then the files, and checks name, size and SHA-256 of each asset. A draft with another build's `SHA256SUMS` is deleted and made again (the tag stays). The list of releases is a few seconds behind, so the script waits (`RELEASE_WAIT`, 60 s) until the new draft is listed, or the old one is gone, before it goes on.
 2. **gh-pages** (stable tags only, and only if the published version is lower). It makes one new orphan commit with the signed repository, `release.txt` and the two remote files, and pushes it atomically with leases:
@@ -214,7 +214,7 @@ Tag the same version again after a failure only if nothing was published. An equ
 
 ## Broken gh-pages
 
-Every release keeps the previous state in the branch `gh-pages-previous`. If `gh-pages` is damaged (it fails to clone, `release.txt` is unreadable, the exit codes 5 and 2 come from `release-pages.sh`):
+Every release keeps the previous state in the branch `gh-pages-previous`. If `gh-pages` is damaged (it fails to clone, `release.txt` is unreadable, the exit codes 5 and 2 come from `pages.sh`):
 
 1. Restore the backup, with a lease on what you saw. Use your own credentials, from a clone:
 
@@ -319,7 +319,7 @@ All are bumped by hand, in a pull request, and then tried with `build-only` (see
 
 | Pin | Where | Re-check |
 | :--- | :--- | :--- |
-| Runtime branch | `FLATPAK_RUNTIME` in `release.conf`, `runtime-version` in the manifest, the `freedesktop-<branch>` tag of `FLATPAK_IMAGE` | Change `FLATPAK_RUNTIME` and `runtime-version`, then the image tag and the three commits below. `release-validate.sh`, `build-flatpak.sh` and `release-pins-test.sh` refuse a mismatch. |
+| Runtime branch | `FLATPAK_RUNTIME` in `release.conf`, `runtime-version` in the manifest, the `freedesktop-<branch>` tag of `FLATPAK_IMAGE` | Change `FLATPAK_RUNTIME` and `runtime-version`, then the image tag and the three commits below. `validate.sh`, `build-flatpak.sh` and `pins-test.sh` refuse a mismatch. |
 | Build image (digest) | `FLATPAK_IMAGE` in `release.conf` | `skopeo inspect --format '{{.Digest}}' docker://ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-<FLATPAK_RUNTIME>` |
 | Flathub SDK, Rust and .NET extensions | `SDK_COMMIT`, `RUST_EXT_COMMIT`, `DOTNET_EXT_COMMIT` | `flatpak remote-info --user --show-commit flathub org.freedesktop.Sdk//<FLATPAK_RUNTIME>` (use a throwaway `FLATPAK_USER_DIR`; the same for the `rust-stable` and `dotnet10` extension ids) |
 | appimagetool | `APPIMAGETOOL_URL`, `APPIMAGETOOL_SHA256` | Download into an empty folder, run `sha256sum`; compare with the `digest` of `gh api repos/AppImage/appimagetool/releases/tags/<tag> --jq '.assets[] \| [.name,.digest]'` |
@@ -327,7 +327,7 @@ All are bumped by hand, in a pull request, and then tried with `build-only` (see
 | Rust | `RUST_VERSION` in `release.yml` | The Flatpak uses the SDK extension, so check that both build with the same version |
 | .NET SDK | `DOTNET_VERSION` in `release.yml` | The same with `DOTNET_EXT_COMMIT` |
 
-An empty or malformed hash or commit makes `release-validate.sh` stop with exit 2. `fetch-pinned.sh` stops with exit 2 when a download does not match its hash, and runs nothing it did not check. The Flatpak build updates the SDK to the pinned commits and checks them with `flatpak info --show-commit`. The Flatpak id (`io.github.the_beper.PaletoModkit`), the app branch `master` and the key fingerprint are not pins: do not change them.
+An empty or malformed hash or commit makes `validate.sh` stop with exit 2. `fetch-pinned.sh` stops with exit 2 when a download does not match its hash, and runs nothing it did not check. The Flatpak build updates the SDK to the pinned commits and checks them with `flatpak info --show-commit`. The Flatpak id (`io.github.the_beper.PaletoModkit`), the app branch `master` and the key fingerprint are not pins: do not change them.
 
 ## Testing the pipeline locally
 
@@ -336,29 +336,29 @@ An empty or malformed hash or commit makes `release-validate.sh` stop with exit 
 | `tarball-test.sh` | GNU tar, gzip | The tarball packing is deterministic. |
 | `clean-dist-test.sh` | none | `build-release.sh` removes only what it makes from `dist/`. |
 | `check-env-test.sh` | `jq` | The pre-flight check of the signing environment, on saved API answers and a stub of `gh`. |
-| `release-pins-test.sh` | none | Runtime branch and sandbox permissions agree across `release.conf`, the manifest and the allowlist; `sign-flatpak` and `publish` need `ci-gate`; `publish` needs `attest`; `attest` has only attestation permissions. Altered copies must fail. |
+| `pins-test.sh` | none | Runtime branch and sandbox permissions agree across `release.conf`, the manifest and the allowlist; `sign-flatpak` and `publish` need `ci-gate`; `publish` needs `attest`; `attest` has only attestation permissions. Altered copies must fail. |
 | `smoke-test-test.sh` | none | `smoke-test.sh` passes a good install tree and fails on each defect, with fake programs. |
-| `release-sim.sh`, `flatpak-repo-test.sh` | `flatpak`, `ostree`, `gpg` (and `git`, `jq`, `tar`, `curl` for the first) | The whole pipeline, and signing with the real flatpak client. |
+| `simulate.sh`, `repo-test.sh` | `flatpak`, `ostree`, `gpg` (and `git`, `jq`, `tar`, `curl` for the first) | The whole pipeline, and signing with the real flatpak client. |
 
 A test prints `SKIP` and exits 77 when a tool is missing. They use throwaway keys and folders, no network and no GitHub, and never touch your real Flatpak installation or home. In the simulation `RELEASE_SIM=1` makes the scripts refuse a remote, repository or site on GitHub.
 
 ```bash
-sh build/tests/tarball-test.sh           # the tarball packing is deterministic
-sh build/tests/clean-dist-test.sh        # the release build leaves foreign files in dist/ alone
-sh build/tests/check-env-test.sh         # the pre-flight check of the signing environment
-sh build/tests/smoke-test-test.sh        # the smoke test of the built programs, on fake programs
-sh build/tests/release-pins-test.sh      # runtime branch, sandbox permissions, CI gate and attest wiring
-sh build/tests/release-sim.sh            # the whole pipeline against a local remote and a stub of gh
-sh build/tests/release-sim.sh -l         # list the scenarios
-sh build/tests/release-sim.sh <name>     # one scenario
-sh build/tests/flatpak-repo-test.sh      # signing, install, update and tampering with the real flatpak client
+sh build/release/tarball-test.sh     # the tarball packing is deterministic
+sh build/clean-dist-test.sh          # the release build leaves foreign files in dist/ alone
+sh build/release/check-env-test.sh   # the pre-flight check of the signing environment
+sh build/smoke-test-test.sh          # the smoke test of the built programs, on fake programs
+sh build/release/pins-test.sh        # runtime branch, sandbox permissions, CI gate and attest wiring
+sh build/release/simulate.sh         # the whole pipeline against a local remote and a stub of gh
+sh build/release/simulate.sh -l      # list the scenarios
+sh build/release/simulate.sh <name>  # one scenario
+sh build/flatpak/repo-test.sh        # signing, install, update and tampering with the real flatpak client
 ```
 
-On a host without `ostree`, or with other versions of it and `flatpak` than the runner's, run `release-sim.sh` and `flatpak-repo-test.sh` in the image of `build/tests/Containerfile` (Ubuntu 24.04 with the runner's packages, and dash as `sh`). The repository is mounted read-only; for `flatpak-repo-test.sh`, replace `release-sim.sh` in the last argument:
+On a host without `ostree`, or with other versions of it and `flatpak` than the runner's, run `simulate.sh` and `repo-test.sh` in the image of `build/release/Containerfile` (Ubuntu 24.04 with the runner's packages, and dash as `sh`). The repository is mounted read-only; for `repo-test.sh`, replace `simulate.sh` in the last argument:
 
 ```bash
-podman build -t paleto-release-test build/tests
-podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -w /src paleto-release-test sh build/tests/release-sim.sh
+podman build -t paleto-release-test build/release
+podman run --rm --security-opt label=disable -v "$PWD:/src:ro" -w /src paleto-release-test sh build/release/simulate.sh
 ```
 
 `KEEP=1` keeps the scratch folder and `VERBOSE=1` prints the log of a failed scenario. The simulation uses synthetic build output, so it does not prove the container build or the real appimagetool. The repository test does not prove the build with the Flathub SDK, runtime dependencies, the HTTP serving of GitHub Pages (a local `http.server` stands in) or the software center. `build-only` runs on a real runner are the proof for the builds.

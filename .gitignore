@@ -1,8 +1,8 @@
 target/
 magic.dat
 dist/
-build/cargo-sources.json
-build/nuget-sources.json
+build/flatpak/cargo-sources.json
+build/flatpak/nuget-sources.json
 .flatpak-builder/
 tmp/
 NOTES.md

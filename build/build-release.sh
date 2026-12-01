@@ -8,8 +8,8 @@
 # The names carry no version, so a release's download links are the same every time
 # (releases/latest/download/PaletoModkit-x86_64.AppImage); the Flatpak bundle is made
 # by the release workflow as PaletoModkit-x86_64.flatpak. No checksum file is written here: the release
-# workflow writes SHA256SUMS for the final files (build/release-verify.sh).
-# appimagetool and the AppImage runtime are downloaded by URL and SHA-256 from build/release.conf
+# workflow writes SHA256SUMS for the final files (build/release/verify.sh).
+# appimagetool and the AppImage runtime are downloaded by URL and SHA-256 from build/release/release.conf
 # (build/fetch-pinned.sh) and hashed again before use; an empty pin or another architecture than x86_64
 # refuses to build (exit 2), unless you give your own tool:
 #   EXPECT_VERSION=x.y.z  refuse (exit 2) unless Cargo.toml has this version (the release workflow sets it)
@@ -18,10 +18,11 @@
 #                         APPIMAGE_RUNTIME_SHA256=hash), for other architectures or local experiments
 set -eu
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BUILD=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$BUILD")
 cd "$ROOT"
 # shellcheck source=/dev/null
-. "$ROOT/build/release-lib.sh"
+. "$BUILD/release/lib.sh"
 ID=$(conf APP_ID)
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 if [ -n "${EXPECT_VERSION:-}" ] && [ "$EXPECT_VERSION" != "$VERSION" ]; then
@@ -76,11 +77,11 @@ stage() {
     install -Dm755 target/release/paleto "$1/bin/paleto"
     mkdir -p "$1/lib/paleto-modkit"
     cp -r target/cwconv "$1/lib/paleto-modkit/cwconv"
-    install -Dm644 "build/$ID.desktop" "$1/share/applications/$ID.desktop"
-    install -Dm644 "build/$ID.metainfo.xml" "$1/share/metainfo/$ID.metainfo.xml"
-    install -Dm644 "build/$ID.mime.xml" "$1/share/mime/packages/$ID.xml"
-    (cd build/icons && find hicolor -type f) | while read -r f; do
-        install -Dm644 "build/icons/$f" "$1/share/icons/$f"
+    install -Dm644 "data/$ID.desktop" "$1/share/applications/$ID.desktop"
+    install -Dm644 "data/$ID.metainfo.xml" "$1/share/metainfo/$ID.metainfo.xml"
+    install -Dm644 "data/$ID.mime.xml" "$1/share/mime/packages/$ID.xml"
+    (cd data/icons && find hicolor -type f) | while read -r f; do
+        install -Dm644 "data/icons/$f" "$1/share/icons/$f"
     done
 }
 
@@ -96,8 +97,8 @@ rm -rf "$DIST/${NAME:?}"
 # AppImage.
 APPDIR=$DIST/AppDir
 stage "$APPDIR/usr"
-cp "build/$ID.desktop" "$APPDIR/"
-cp "build/icons/hicolor/256x256/apps/$ID.png" "$APPDIR/"
+cp "data/$ID.desktop" "$APPDIR/"
+cp "data/icons/hicolor/256x256/apps/$ID.png" "$APPDIR/"
 for lib in libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
     src=$(ldconfig -p | awk -v l="$lib" '$1 == l && /x86-64|AArch64/ { print $NF; exit }')
     [ -n "$src" ] || { echo "missing $lib: install libxkbcommon-x11-0" >&2; exit 1; }
