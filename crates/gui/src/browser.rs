@@ -529,15 +529,8 @@ impl App {
         let slot_width = icon_width(ui);
         // Type and size give up room first when the list is narrow; the name keeps the rest.
         let width = ui.available_width();
-        // Whole rows only (the header counts as one): a sliver of the next striped row above the status bar looks like a stray line.
-        // A stripe extends half the row spacing past its row (egui_extras' gapless rect), so the body is half the spacing shorter.
-        let spacing = ui.spacing().item_spacing.y;
-        let stride = row_height + spacing;
-        let body = ((ui.available_height() - stride) / stride).floor().max(1.0) * stride - spacing / 2.0;
         let mut table = TableBuilder::new(ui)
             .striped(true)
-            .min_scrolled_height(body)
-            .max_scroll_height(body)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::remainder().at_least(110.0).clip(true))

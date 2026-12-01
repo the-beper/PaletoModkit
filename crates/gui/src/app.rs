@@ -1141,8 +1141,8 @@ impl eframe::App for App {
         if self.game.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &mut actions));
         } else {
-            // The central panel's frame, so the tree's buttons line up with the file toolbar.
-            let frame = egui::Frame::central_panel(ui.style()).inner_margin(crate::widgets::MARGIN);
+            // The central panel's frame, so the tree's buttons line up with the file toolbar. No margin at the bottom, here and in the preview: the lists run down to the status bar.
+            let frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin { bottom: 0, ..egui::Margin::same(crate::widgets::MARGIN) });
             // Widths of whole panels, frames included. The side panels never squeeze the file list below LIST_MIN; their minimums, with the tree's, add up to 700, inside MIN_WINDOW.
             const LIST_MIN: f32 = 300.0;
             const PREVIEW_MIN: f32 = 240.0;
@@ -1163,7 +1163,9 @@ impl eframe::App for App {
             }
             if preview_open {
                 let preview_max = (ui.available_width() - LIST_MIN).max(PREVIEW_MIN);
-                egui::Panel::right("preview").resizable(true).default_size(460.0).size_range(PREVIEW_MIN..=preview_max).show(ui, |ui| {
+                let mut preview_frame = egui::Frame::side_top_panel(ui.style());
+                preview_frame.inner_margin.bottom = 0;
+                egui::Panel::right("preview").frame(preview_frame).resizable(true).default_size(460.0).size_range(PREVIEW_MIN..=preview_max).show(ui, |ui| {
                     if let Some(label) = &loading {
                         ui.horizontal(|ui| {
                             ui.spinner();

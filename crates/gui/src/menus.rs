@@ -135,6 +135,7 @@ impl App {
                 ui.checkbox(&mut s.show_tree, "Side tree");
                 ui.add_enabled(s.show_tree, egui::Checkbox::new(&mut s.tree_all_files, "Show all files in the side tree"));
                 ui.checkbox(&mut s.remember_open_folders, "Remember open folders");
+                ui.checkbox(&mut s.wrap_text, "Wrap long lines in text previews");
                 if s != self.settings {
                     actions.push(Action::Settings(s));
                 }

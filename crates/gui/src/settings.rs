@@ -53,6 +53,8 @@ pub struct Settings {
     pub remember_open_folders: bool,
     /// Show the side tree of the game folder (View > Side tree).
     pub show_tree: bool,
+    /// Wrap long lines in text previews (the preview's Wrap button, View > Wrap long lines).
+    pub wrap_text: bool,
 }
 
 impl Default for Settings {
@@ -68,6 +70,7 @@ impl Default for Settings {
             tree_all_files: false,
             remember_open_folders: false,
             show_tree: true,
+            wrap_text: false,
         }
     }
 }
@@ -146,6 +149,8 @@ impl Settings {
             }
             // Names are click targets, not text to select.
             style.interaction.selectable_labels = false;
+            // egui shades the edges of scroll areas, which dims the last row of a list above the status bar; a cut row already shows there is more.
+            style.spacing.scroll.fade.strength = 0.0;
             style.spacing.item_spacing.y = item;
             style.spacing.button_padding.y = button;
             style.spacing.interact_size.y = interact;
@@ -155,7 +160,7 @@ impl Settings {
 
     pub fn to_storage(&self) -> String {
         format!(
-            "theme={};text={};density={};colors={};group={};sort={};desc={};treeall={};remember={};tree={}",
+            "theme={};text={};density={};colors={};group={};sort={};desc={};treeall={};remember={};tree={};wrap={}",
             self.theme as u8,
             self.text_size as u8,
             self.density as u8,
@@ -165,7 +170,8 @@ impl Settings {
             self.descending as u8,
             self.tree_all_files as u8,
             self.remember_open_folders as u8,
-            self.show_tree as u8
+            self.show_tree as u8,
+            self.wrap_text as u8
         )
     }
 
@@ -185,6 +191,7 @@ impl Settings {
                 "treeall" => out.tree_all_files = v != 0,
                 "remember" => out.remember_open_folders = v != 0,
                 "tree" => out.show_tree = v != 0,
+                "wrap" => out.wrap_text = v != 0,
                 _ => {}
             }
         }
@@ -273,6 +280,7 @@ mod tests {
             tree_all_files: true,
             remember_open_folders: true,
             show_tree: false,
+            wrap_text: true,
         };
         assert!(Settings::from_storage(&s.to_storage()) == s);
         // Older saved settings have no "tree" key: the tree is shown.
