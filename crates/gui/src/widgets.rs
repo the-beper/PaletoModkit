@@ -29,10 +29,7 @@ pub fn dialog_sized<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, f
         ui.set_width(dialog_width(ctx, width));
         ui.horizontal(|ui| {
             ui.heading(title_text(title));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let side = ui.spacing().interact_size.y;
-                closed = ui.add(egui::Button::new("✖").frame(false).min_size(egui::Vec2::splat(side))).on_hover_text("Close (Esc)").clicked();
-            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| closed = close_button(ui).clicked());
         });
         ui.separator();
         // Grows with its content up to max_height, also when the content grows.
@@ -42,6 +39,16 @@ pub fn dialog_sized<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, f
     let outside = response.backdrop_response.clicked();
     let close = closed || (!outside && response.should_close());
     (response.inner, close)
+}
+
+/// The ✖ that closes a dialog or a window: square, as tall as a control, with no frame until the pointer is over it.
+pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
+    let side = ui.spacing().interact_size.y;
+    let button = ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        ui.add(egui::Button::new("✖").frame_when_inactive(false).min_size(egui::Vec2::splat(side)))
+    });
+    button.inner.on_hover_text("Close (Esc)")
 }
 
 /// The margin around the bars and panels of the main window, and inside every dialog.

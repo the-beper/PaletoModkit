@@ -1,5 +1,6 @@
 //! Previews of clip dictionaries (.ycd, a read-only summary), collision (.ybn) and
-//! navmeshes (.ynv, both in the 3D view), and the Face menu of cube maps.
+//! navmeshes (.ynv, both in the 3D view), the Face menu of cube maps, text in UTF-16
+//! and Windows-1252 (read-only), and the line numbers beside a text.
 
 use std::time::Duration;
 
@@ -168,6 +169,55 @@ fn navmesh() -> Vec<u8> {
     put(0x530 + 2, &(3u16 << 5).to_le_bytes());
     put(0x530 + 4, &4u16.to_le_bytes());
     rsc(2, 1 << 24, &system)
+}
+
+#[test]
+fn text_in_utf16_or_windows_1252_is_shown_and_never_saved() {
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("[Menu]\r\nTitle=Trainer Ü\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    let (_dir, root) = game_with(&[("menu.ini", utf16), ("es.ini", b"[Opciones]\r\nIdioma=Espa\xF1ol\r\n".to_vec())]);
+    for (file, text, encoding) in [("menu.ini", "[Menu]\r\nTitle=Trainer Ü\r\n", "UTF-16"), ("es.ini", "[Opciones]\r\nIdioma=Español\r\n", "Windows-1252")] {
+        let mut harness = open(&root, file);
+        assert_eq!(harness.state().preview_text(), Some(text), "{file}");
+        let info = harness.state().preview_info().unwrap_or_default().to_string();
+        assert!(info.contains("read-only") && info.contains(encoding) && !info.contains("hex"), "{file}: {info:?}");
+        assert!(harness.query_by_label_contains("💾").is_none(), "{file} offers Save");
+        assert!(harness.get_by_role(Role::MultilineTextInput).accesskit_node().is_read_only(), "{file} can be typed into");
+        // Changed behind the editor's back, it is still not saved: a save would write it back in another encoding.
+        let ctx = harness.ctx.clone();
+        harness.state_mut().edit_preview("[changed]");
+        harness.state_mut().save_preview(&ctx);
+        settle(&mut harness);
+        assert!(harness.state().status_error().is_some_and(|e| e.contains("not saved")), "{file}: {:?}", harness.state().status_error());
+        assert!(!root.join("mods/update/update.rpf").exists(), "{file} made a mods copy");
+    }
+}
+
+/// The texts painted just left of `editor` (where its line numbers go, not the file list further left) and within its height, top to bottom.
+fn painted_left_of(harness: &Harness<'_, App>, editor: egui::Rect) -> Vec<(String, f32)> {
+    fn collect(shape: &egui::Shape, editor: egui::Rect, out: &mut Vec<(String, f32)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, editor, out)),
+            egui::Shape::Text(text) if (editor.left() - 60.0..editor.left()).contains(&text.pos.x) && (editor.top()..=editor.bottom()).contains(&text.pos.y) => out.push((text.galley.text().to_string(), text.pos.y)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    harness.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, editor, &mut out));
+    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    out
+}
+
+#[test]
+fn each_line_of_a_text_has_one_number_however_many_rows_it_wraps_to() {
+    let long = format!("Path={}", "folder\\".repeat(60));
+    let (_dir, root) = game_with(&[("long.ini", format!("[a]\n{long}\nLast=1").into_bytes())]);
+    let harness = open(&root, "long.ini");
+    let editor = harness.get_by_role(Role::MultilineTextInput).rect();
+    let numbers = painted_left_of(&harness, editor);
+    let texts: Vec<&str> = numbers.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(texts, ["1", "2", "3"], "{numbers:?}");
+    let row = (numbers[1].1 - numbers[0].1).abs();
+    assert!(numbers[2].1 - numbers[1].1 > 1.5 * row, "line 2 wraps, so line 3 is more than a row below it: {numbers:?}");
 }
 
 #[test]

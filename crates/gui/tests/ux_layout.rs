@@ -1,4 +1,4 @@
-//! The layout at the smallest window, the sort headers from the keyboard, the side tree's rows as click targets, and names that line up after any icon.
+//! The layout at the smallest window, whole rows at the bottom of the file list, the sort headers from the keyboard, the side tree's rows as click targets, and names that line up after any icon.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -75,6 +75,43 @@ fn the_file_list_keeps_its_room_at_the_smallest_window() {
         }
         // The Size column starts a good way right of the Name column: all three columns fit.
         assert!(size.left() - name.left() >= 180.0, "{label}: the file list is squeezed, Name at {name:?} and Size at {size:?}");
+    }
+}
+
+/// The striped row backgrounds that their clip rect cuts at its bottom edge: what shows of such a row is a thin band without text.
+fn cut_stripes(harness: &Harness<'_, App>) -> Vec<egui::Rect> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, stripe: egui::Color32, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, clip, stripe, out)),
+            egui::Shape::Rect(r) if r.fill == stripe && r.rect.top() < clip.bottom() - 0.25 && r.rect.bottom() > clip.bottom() + 0.25 => out.push(r.rect),
+            _ => {}
+        }
+    }
+    let stripe = harness.ctx.global_style().visuals.faint_bg_color;
+    let mut out = Vec::new();
+    harness.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, clipped.clip_rect, stripe, &mut out));
+    out
+}
+
+#[test]
+fn the_file_list_shows_whole_rows_above_the_status_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("GTA5.exe"), b"").unwrap();
+    for i in 0..80 {
+        std::fs::write(root.join(format!("file{i:02}.ini")), b"[a]\n").unwrap();
+    }
+    let mut harness = Harness::builder().with_size([1000.0, 600.0]).build_eframe(|cc| App::new(cc));
+    let ctx = harness.ctx.clone();
+    harness.state_mut().select_game_folder(&root, &ctx);
+    settle(&mut harness);
+    // Two rows of heights: every place the bottom edge can fall in a row, for a striped and a plain one.
+    for height in 600..660 {
+        harness.set_size(egui::vec2(1000.0, height as f32));
+        harness.run_steps(3);
+        let cut = cut_stripes(&harness);
+        assert!(cut.is_empty(), "at a window {height} tall the list ends inside a striped row: {cut:?}");
     }
 }
 
