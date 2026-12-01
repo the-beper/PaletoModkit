@@ -94,12 +94,13 @@ On disk, a rename that only changes upper and lower case is allowed. A name alre
 Selecting a text file shows it in the preview panel, where you can edit it:
 
 - syntax highlighting for XML (`.xml`, `.meta`) and configuration files (`.ini`, `.cfg`, `.dat`, `.ide`…);
-- line numbers on the left (a long line that wraps over several rows has one number);
+- line numbers on the left, which stay in place while a long line scrolls sideways (by default lines do not wrap);
+- **↩ Wrap** wraps long lines at the edge of the row, even inside a word, and a wrapped line keeps one number. The choice is remembered, and is also in **View → Wrap long lines in text previews**;
 - **💾 Save** (Ctrl+S) writes it back into the archive (into its mods copy, for an original);
 - **⚙ Format** re-indents messy XML and removes the blank lines between tags. Only whitespace changes;
 - **🔍 Search** (Ctrl+F) finds text in the file, whatever its case: matches are highlighted, **Enter** goes to the next one, **Shift+Enter** to the previous one, **Esc** closes the search. It works on read-only files too.
 
-On a narrow panel the three buttons shrink to their icons (names on hover).
+On a narrow panel the buttons shrink to their icons (names on hover).
 
 A text file in UTF-16 (with a byte order mark, as Windows Notepad saves it) or in Windows-1252 (the older Western European Windows encoding) is shown as text but cannot be edited, so it keeps its encoding. The line under the name says which one it is. Text that is neither UTF-8 nor UTF-16 is read as Windows-1252, so a file in another code page (Cyrillic, for one) shows wrong letters.
 
@@ -216,7 +217,7 @@ The **View** menu:
 - **Theme**: light, dark, or the same as the desktop (followed live, also on Wayland; light when the desktop states no preference).
 - **Text and icon size** (Small 0.9, Normal 1.0, Large 1.15 times the base size; everything scales) and **Density**: the row spacing and the minimum height of buttons and text fields, 20 (Compact), 24 (Normal) or 28 (Comfortable) interface units at the Normal text size.
 - **Folders and files**: folders first, grouped by type, or mixed.
-- **Side tree** shows or hides the tree of the game folder; **Coloured icons**; **Show all files in the side tree** (by default it shows folders and archives only); **Remember open folders** (the side tree opens as you left it).
+- **Side tree** shows or hides the tree of the game folder; **Coloured icons**; **Show all files in the side tree** (by default it shows folders and archives only); **Remember open folders** (the side tree opens as you left it); **Wrap long lines in text previews**, the same as the preview's **↩ Wrap** button.
 
 ## Menus at a glance
 
@@ -225,7 +226,7 @@ The **View** menu:
 | **File** | Favorites and recent locations… · Open archive… · Export mods as an OIV package… · Quit |
 | **Game** | The installed games (pick one) · Choose the game folder… |
 | **Tools** | Hash generator… · Mods in game… · Snapshots of the mods folder… · Crash detection… · Script Hook V… |
-| **View** | Theme · Text and icon size · Density · Folders and files (grouping) · Coloured icons · Side tree · Show all files in the side tree · Remember open folders · Show original files · Expand all / Collapse all folders · Refresh (F5) |
+| **View** | Theme · Text and icon size · Density · Folders and files (grouping) · Coloured icons · Side tree · Show all files in the side tree · Remember open folders · Wrap long lines in text previews · Show original files · Expand all / Collapse all folders · Refresh (F5) |
 | **Help** | Getting started · Keyboard and mouse shortcuts · Online documentation · Report a problem · About |
 
 What each one does: [mods.md](mods.md) for installing, converting and exporting; [troubleshooting.md](troubleshooting.md) for the Tools menu.

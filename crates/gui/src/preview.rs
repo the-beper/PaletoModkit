@@ -19,6 +19,7 @@ use crate::find::{Codec, Find};
 use crate::hex_view::{self, HexView};
 use crate::highlight::{self, Syntax};
 use crate::model::ModelView;
+use crate::settings::Settings;
 use crate::theme;
 use crate::task::Cancel;
 use crate::textures::{Request, TextureEdit, TextureView};
@@ -269,6 +270,8 @@ impl App {
     pub(crate) fn preview_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let busy = self.busy();
         let mods = self.game.as_ref().map(|g| g.mods_dir());
+        let settings = &self.settings;
+        let wrap = settings.wrap_text;
         let Some(p) = &mut self.preview else { return };
         let in_mods = mods.is_some_and(|mods| match &p.source {
             PreviewSource::Archive(path) => path.disk.starts_with(&mods),
@@ -281,6 +284,7 @@ impl App {
         let can_format = editable && has_text && p.syntax == Syntax::Xml;
         // Labels while they fit with the name, else icons alone (names on hover).
         const SEARCH: &str = "🔍 Search";
+        const WRAP: &str = "↩ Wrap";
         const FORMAT: &str = "⚙ Format";
         const SAVE: &str = "💾 Save";
         const COMPARE: &str = "⬌ Compare with original";
@@ -289,7 +293,10 @@ impl App {
         let shown: Vec<&str> = [(has_text, SEARCH), (can_format, FORMAT), (editable && has_text, SAVE), (in_mods, COMPARE)].into_iter().filter(|(on, _)| *on).map(|(_, t)| t).collect();
         let spacing = ui.spacing().item_spacing.x;
         let needed = height + shown.iter().map(|t| width_of(ui, t) + spacing).sum::<f32>() + spacing + 110.0;
-        let compact = needed > ui.available_width();
+        // Wrap gives up its name first, then the others theirs.
+        let wrap_room = |label: bool| if !has_text { 0.0 } else if label { width_of(ui, WRAP) + spacing } else { height + spacing };
+        let compact = needed + wrap_room(false) > ui.available_width();
+        let wrap_compact = needed + wrap_room(true) > ui.available_width();
         let mut toggle_find = false;
         ui.horizontal(|ui| {
             ui.set_min_height(height);
@@ -324,6 +331,9 @@ impl App {
                 }
                 if has_text && crate::widgets::bar_button(ui, button(SEARCH).selected(p.find.is_some()), min).on_hover_text("Search in the file (Ctrl+F)").clicked() {
                     toggle_find = true;
+                }
+                if has_text && crate::widgets::bar_button(ui, egui::Button::new(if wrap_compact { "↩" } else { WRAP }).selected(wrap), if wrap_compact { height } else { 0.0 }).on_hover_text("Wrap long lines instead of scrolling them sideways (also in View)").clicked() {
+                    actions.push(Action::Settings(Settings { wrap_text: !wrap, ..settings.clone() }));
                 }
                 if in_mods {
                     let response = ui.add_enabled_ui(!busy && !dirty, |ui| crate::widgets::bar_button(ui, button(COMPARE), min)).inner;
@@ -412,8 +422,10 @@ impl App {
                 let syntax = p.syntax;
                 let font = egui::TextStyle::Monospace.resolve(ui.style());
                 let lines = text.bytes().filter(|b| *b == b'\n').count() + 1;
-                // Room for two digits at least, so the text does not move when a file being edited reaches its tenth line.
-                let gutter = ui.fonts_mut(|f| f.glyph_width(&font, '0')) * lines.to_string().len().max(2) as f32;
+                let digit = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+                // The line numbers sit in the editor's left margin: room for at least two digits, so the text does not move when a file being edited reaches its tenth line, plus a digit's width on each side of the rule.
+                let gutter = digit * (lines.to_string().len().max(2) + 2) as f32;
+                let margin = egui::Margin::from(ui.spacing().button_padding) + egui::Margin { left: gutter.ceil() as i8, ..egui::Margin::ZERO };
                 // Bring the match into view: its line to the middle, and its column in sight.
                 let mut scroll = None;
                 if let Some(find) = p.find.as_mut().filter(|f| f.jump) {
@@ -422,9 +434,11 @@ impl App {
                         let (row, glyph) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, 'M')));
                         let before = &text[..m.start];
                         let line = before.bytes().filter(|b| *b == b'\n').count();
-                        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
+                        // The end of the match and a few columns after it; egui draws a tab four spaces wide.
+                        let start = before.rfind('\n').map_or(0, |i| i + 1);
+                        let end = text[start..m.end].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
                         let y = (line as f32 * row - ui.available_height() / 2.0).max(0.0);
-                        let x = ((column as f32 + 8.0) * glyph + gutter - ui.available_width()).max(0.0);
+                        let x = if wrap { 0.0 } else { ((end as f32 + 4.0) * glyph + gutter - ui.available_width()).max(0.0) };
                         scroll = Some((x, y));
                     }
                 }
@@ -434,7 +448,8 @@ impl App {
                         Some(f) => highlight::layout_marked(ui, buf.as_str(), syntax, &f.matches, f.current),
                         None => highlight::layout(ui, buf.as_str(), syntax),
                     };
-                    job.wrap.max_width = wrap_width;
+                    // Wrapped, a line breaks wherever its row is full, even inside a word: at a word boundary an indented XML line would break after its indent, leaving a row that looks blank. Unwrapped, a long line scrolls sideways.
+                    (job.wrap.max_width, job.wrap.break_anywhere) = if wrap { (wrap_width, true) } else { (f32::INFINITY, false) };
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
                 let mut area = egui::ScrollArea::both().auto_shrink(false);
@@ -443,13 +458,9 @@ impl App {
                 }
                 let edited = area
                     .show(ui, |ui| {
-                        ui.horizontal_top(|ui| {
-                            let (_, numbers) = ui.allocate_space(egui::vec2(gutter, 0.0));
-                            let output = egui::TextEdit::multiline(text).code_editor().interactive(editable).desired_width(f32::INFINITY).layouter(&mut layouter).show(ui);
-                            line_numbers(ui, &output, numbers.right(), &font);
-                            output.response.changed()
-                        })
-                        .inner
+                        let output = egui::TextEdit::multiline(text).code_editor().interactive(editable).desired_width(f32::INFINITY).margin(margin).layouter(&mut layouter).show(ui);
+                        line_numbers(ui, &output, &font, digit);
+                        output.response.changed()
                     })
                     .inner;
                 if edited && let Some(find) = &mut p.find {
@@ -653,17 +664,44 @@ pub(crate) fn subfolders(root: &Path, cancel: &Cancel, delay: std::time::Duratio
     Some(out)
 }
 
-/// Draws the number of each line, right-aligned at `right`, beside the line's first row: a line that wraps over several rows gets one number.
-fn line_numbers(ui: &egui::Ui, output: &egui::text_edit::TextEditOutput, right: f32, font: &egui::FontId) {
-    let (clip, color) = (ui.clip_rect(), ui.visuals().weak_text_color());
+/// Draws the number of each line beside its first row, in the editor's left margin: a wrapped line has one number. The numbers end `gap` before a vertical rule, which is `gap` before the text. They stay in place when the text scrolls sideways, over a background that hides the text sliding under them.
+fn line_numbers(ui: &egui::Ui, output: &egui::text_edit::TextEditOutput, font: &egui::FontId, gap: f32) {
+    let (clip, visuals, painter) = (ui.clip_rect(), ui.visuals(), ui.painter());
+    let frame = output.response.rect;
+    let left = frame.left().max(clip.left());
+    let margin = output.galley_pos.x - frame.left();
+    let rule = left + margin - gap;
+    // Inside the frame's outline, which is 1 point wide focused or not.
+    let inside = frame.shrink(1.0).y_range();
+    // Half a point of slack: at a fractional scale the frame can sit a fraction of a pixel left of the view without being scrolled.
+    if frame.left() + 0.5 < clip.left() {
+        painter.rect_filled(egui::Rect::from_x_y_ranges(left..=rule, inside), 0.0, visuals.text_edit_bg_color());
+        // The frame's own left edge has scrolled away with the text.
+        let stroke = if output.response.has_focus() { visuals.selection.stroke } else { ui.style().interact(&output.response.response).bg_stroke };
+        painter.vline(left + stroke.width / 2.0, inside, stroke);
+    }
+    painter.vline(rule, inside, visuals.widgets.noninteractive.bg_stroke);
     let (mut line, mut starts) = (1, true);
     for row in &output.galley.rows {
         let rect = row.rect().translate(output.galley_pos.to_vec2());
         if starts && rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
-            ui.painter().text(egui::pos2(right, rect.top()), egui::Align2::RIGHT_TOP, line.to_string(), font.clone(), color);
+            painter.text(egui::pos2(rule - gap, rect.top()), egui::Align2::RIGHT_TOP, line.to_string(), font.clone(), visuals.weak_text_color());
         }
         starts = row.ends_with_newline;
         line += usize::from(row.ends_with_newline);
+    }
+    // egui scrolls the caret into the view, but the numbers cover its left edge: when a key or an edit moves the caret, scroll it clear of them. The pointer puts it where the user is looking, as in egui.
+    if let Some(range) = output.cursor_range.filter(|_| output.response.has_focus()) {
+        let key = output.response.id.with("caret");
+        // The caret after the last frame's pointer handling; `cursor_range` is this frame's before it, so the two differ only when a key moved it.
+        let before = ui.data(|d| d.get_temp::<egui::text::CCursorRange>(key));
+        if let Some(after) = output.state.cursor.char_range() {
+            ui.data_mut(|d| d.insert_temp(key, after));
+        }
+        if before != Some(range) || output.response.changed() {
+            let caret = output.galley.pos_from_cursor(range.primary).translate(output.galley_pos.to_vec2());
+            ui.scroll_to_rect(caret.with_min_x(caret.min.x - margin), None);
+        }
     }
 }
 

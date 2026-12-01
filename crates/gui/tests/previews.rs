@@ -1,6 +1,6 @@
 //! Previews of clip dictionaries (.ycd, a read-only summary), collision (.ybn) and
 //! navmeshes (.ynv, both in the 3D view), the Face menu of cube maps, text in UTF-16
-//! and Windows-1252 (read-only), and the line numbers beside a text.
+//! and Windows-1252 (read-only), and the line numbers beside a text, wrapped or not.
 
 use std::time::Duration;
 
@@ -192,32 +192,166 @@ fn text_in_utf16_or_windows_1252_is_shown_and_never_saved() {
     }
 }
 
-/// The texts painted just left of `editor` (where its line numbers go, not the file list further left) and within its height, top to bottom.
-fn painted_left_of(harness: &Harness<'_, App>, editor: egui::Rect) -> Vec<(String, f32)> {
-    fn collect(shape: &egui::Shape, editor: egui::Rect, out: &mut Vec<(String, f32)>) {
+/// Every text and rectangle painted, in paint order.
+fn painted(harness: &Harness<'_, App>) -> Vec<egui::Shape> {
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
         match shape {
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, editor, out)),
-            egui::Shape::Text(text) if (editor.left() - 60.0..editor.left()).contains(&text.pos.x) && (editor.top()..=editor.bottom()).contains(&text.pos.y) => out.push((text.galley.text().to_string(), text.pos.y)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+            egui::Shape::Text(_) | egui::Shape::Rect(_) => out.push(shape.clone()),
             _ => {}
         }
     }
     let mut out = Vec::new();
-    harness.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, editor, &mut out));
-    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    harness.output().shapes.iter().for_each(|clipped| flatten(&clipped.shape, &mut out));
     out
 }
 
+/// The line numbers painted in `editor`, top to bottom, with where each one is.
+fn line_numbers(shapes: &[egui::Shape], editor: egui::Rect) -> Vec<(String, egui::Pos2)> {
+    let mut out: Vec<(String, egui::Pos2)> = shapes.iter().filter_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.text().parse::<usize>().is_ok() && editor.contains(t.pos) => Some((t.galley.text().to_string(), t.pos)),
+        _ => None,
+    }).collect();
+    out.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    out
+}
+
+/// Where the editor's text is in the paint order, and how it is laid out.
+fn editor_text(shapes: &[egui::Shape], text: &str) -> (usize, std::sync::Arc<egui::Galley>) {
+    shapes.iter().enumerate().find_map(|(i, s)| match s {
+        egui::Shape::Text(t) if t.galley.text() == text => Some((i, t.galley.clone())),
+        _ => None,
+    }).expect("the editor's text is painted")
+}
+
+/// The narrow rectangles in the editor's background colour painted over its text, within its height: what hides the text that scrolls under the line numbers.
+fn covers(harness: &Harness<'_, App>, editor: egui::Rect, text: &str) -> Vec<egui::Rect> {
+    let shapes = painted(harness);
+    let (text_at, _) = editor_text(&shapes, text);
+    let fill = harness.ctx.global_style().visuals.text_edit_bg_color();
+    shapes[text_at..].iter().filter_map(|s| match s {
+        egui::Shape::Rect(r) if r.fill == fill && r.rect.width() < 100.0 && r.rect.y_range().intersects(editor.y_range()) => Some(r.rect),
+        _ => None,
+    }).collect()
+}
+
+/// A text whose second line is long, and indented with no space after the indent: wrapped at a word boundary, it would break right after its tabs.
+const LONG: &str = "[a]\n\t\tPath=folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\folder\\end\nLast=1";
+
 #[test]
-fn each_line_of_a_text_has_one_number_however_many_rows_it_wraps_to() {
-    let long = format!("Path={}", "folder\\".repeat(60));
-    let (_dir, root) = game_with(&[("long.ini", format!("[a]\n{long}\nLast=1").into_bytes())]);
-    let harness = open(&root, "long.ini");
+fn each_line_is_one_row_beside_its_number_which_stays_when_the_text_scrolls_sideways() {
+    let (_dir, root) = game_with(&[("long.ini", LONG.as_bytes().to_vec())]);
+    let mut harness = open(&root, "long.ini");
     let editor = harness.get_by_role(Role::MultilineTextInput).rect();
-    let numbers = painted_left_of(&harness, editor);
+    let numbers = line_numbers(&painted(&harness), editor);
     let texts: Vec<&str> = numbers.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(texts, ["1", "2", "3"], "{numbers:?}");
-    let row = (numbers[1].1 - numbers[0].1).abs();
-    assert!(numbers[2].1 - numbers[1].1 > 1.5 * row, "line 2 wraps, so line 3 is more than a row below it: {numbers:?}");
+    let (first, second) = (numbers[1].1.y - numbers[0].1.y, numbers[2].1.y - numbers[1].1.y);
+    assert!((first - second).abs() < 0.5, "the long line wraps: rows {first} and {second} apart, {numbers:?}");
+    assert!(covers(&harness, editor, LONG).is_empty(), "the text is not scrolled, yet something covers it");
+
+    // Finding the end of the long line scrolls the text sideways, under the numbers.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut harness);
+    harness.event(egui::Event::Text("end".into()));
+    settle(&mut harness);
+    let scrolled = harness.get_by_role(Role::MultilineTextInput).rect();
+    assert!(scrolled.left() < editor.left() - 100.0, "the text did not scroll sideways: {editor:?} then {scrolled:?}");
+    let after = line_numbers(&painted(&harness), scrolled);
+    assert_eq!(after.len(), numbers.len(), "{after:?}");
+    // The search bar above moves them down a row, not sideways.
+    for ((line, at), (_, was)) in after.iter().zip(&numbers) {
+        assert!((at.x - was.x).abs() < 0.01, "line {line} moved sideways from {was:?} to {at:?}");
+    }
+    let covers = covers(&harness, scrolled, LONG);
+    assert!(covers.iter().any(|c| c.x_range().contains(after[0].1.x)), "nothing hides the text under the numbers: {covers:?}");
+}
+
+#[test]
+fn the_caret_does_not_hide_under_the_line_numbers() {
+    let (_dir, root) = game_with(&[("long.ini", LONG.as_bytes().to_vec())]);
+    let mut harness = open(&root, "long.ini");
+    let editor = harness.get_by_role(Role::MultilineTextInput).rect();
+    let numbers = line_numbers(&painted(&harness), editor);
+    // Into the long line, to its end (the text scrolls sideways), then back to its start.
+    let at = egui::pos2(editor.left() + 200.0, numbers[1].1.y + 5.0);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    settle(&mut harness);
+    harness.key_press(egui::Key::End);
+    settle(&mut harness);
+    let end = harness.get_by_role(Role::MultilineTextInput).rect();
+    assert!(end.left() < editor.left() - 100.0, "End did not scroll to the end of the line: {editor:?} then {end:?}");
+    harness.key_press(egui::Key::Home);
+    settle(&mut harness);
+    // The start of the line is right of the numbers only with the text scrolled all the way back.
+    let home = harness.get_by_role(Role::MultilineTextInput).rect();
+    assert!((home.left() - editor.left()).abs() < 0.5, "after Home the caret is under the numbers: the text starts at {home:?}, unscrolled at {editor:?}");
+}
+
+#[test]
+fn the_pointer_and_the_wheel_leave_the_view_where_they_put_it() {
+    let (_dir, root) = game_with(&[("long.ini", LONG.as_bytes().to_vec())]);
+    let mut harness = open(&root, "long.ini");
+    let editor = harness.get_by_role(Role::MultilineTextInput).rect();
+    let numbers = line_numbers(&painted(&harness), editor);
+    let at = egui::pos2(editor.left() + 200.0, numbers[1].1.y + 5.0);
+    let click = |harness: &mut Harness<'_, App>| {
+        harness.drag_at(at);
+        harness.drop_at(at);
+    };
+    click(&mut harness);
+    settle(&mut harness);
+    // A triple click selects the long line, which ends far right of the view: the view stays.
+    for _ in 0..3 {
+        click(&mut harness);
+        harness.step();
+    }
+    settle(&mut harness);
+    let selected = harness.get_by_role(Role::MultilineTextInput).rect();
+    assert!((selected.left() - editor.left()).abs() < 0.5, "a triple click scrolled the view: {editor:?} then {selected:?}");
+    // A drag held past the right edge of the view selects up to there, and no further each frame.
+    let view = harness.ctx.content_rect();
+    harness.drag_at(at);
+    harness.step();
+    harness.hover_at(egui::pos2(view.right() - 2.0, at.y));
+    harness.run_steps(20);
+    harness.drop_at(egui::pos2(view.right() - 2.0, at.y));
+    settle(&mut harness);
+    let dragged = harness.get_by_role(Role::MultilineTextInput).rect();
+    assert!((dragged.left() - editor.left()).abs() < 0.5, "a drag to the edge kept scrolling the view: {editor:?} then {dragged:?}");
+    // The wheel scrolls sideways with the editor focused, and the caret does not pull the view back.
+    harness.hover_at(at);
+    harness.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(-300.0, 0.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: egui::Modifiers::NONE });
+    settle(&mut harness);
+    let wheeled = harness.get_by_role(Role::MultilineTextInput).rect();
+    assert!(wheeled.left() < editor.left() - 100.0, "the wheel did not scroll sideways: {editor:?} then {wheeled:?}");
+    harness.run_steps(10);
+    let later = harness.get_by_role(Role::MultilineTextInput).rect();
+    assert!((later.left() - wheeled.left()).abs() < 0.5, "the view moved back after the wheel: {wheeled:?} then {later:?}");
+}
+
+#[test]
+fn wrap_breaks_long_lines_where_the_row_is_full_and_keeps_one_number_each() {
+    let (_dir, root) = game_with(&[("long.ini", LONG.as_bytes().to_vec())]);
+    let mut harness = open(&root, "long.ini");
+    assert!(!harness.state().settings().wrap_text, "wrapping is on by default");
+    harness.get_by_label_contains("↩").click();
+    settle(&mut harness);
+    assert!(harness.state().settings().wrap_text, "the Wrap button did not turn wrapping on");
+    let editor = harness.get_by_role(Role::MultilineTextInput).rect();
+    let shapes = painted(&harness);
+    let numbers = line_numbers(&shapes, editor);
+    let texts: Vec<&str> = numbers.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(texts, ["1", "2", "3"], "{numbers:?}");
+    let row = numbers[1].1.y - numbers[0].1.y;
+    assert!(numbers[2].1.y - numbers[1].1.y > 1.5 * row, "line 2 does not wrap: {numbers:?}");
+    // The first row of line 2 holds its text, not its indent alone.
+    let (_, galley) = editor_text(&shapes, LONG);
+    assert!(galley.rows[1].text().trim().len() > 10, "line 2 broke after its indent: {:?}", galley.rows[1].text());
+    harness.get_by_label_contains("↩").click();
+    settle(&mut harness);
+    assert!(!harness.state().settings().wrap_text, "the Wrap button did not turn wrapping off");
 }
 
 #[test]

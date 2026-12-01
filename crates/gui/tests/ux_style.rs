@@ -1,4 +1,4 @@
-//! The numbers a UX audit measured, held for every theme, text size and density: control height, text and outline contrast, smallest text.
+//! The numbers a UX audit measured, held for every theme, text size and density: control height, text and outline contrast, smallest text, no faded scroll edges.
 
 use std::sync::Arc;
 
@@ -105,6 +105,14 @@ fn smallest_text_stays_legible() {
             let got = case.style.text_styles[&text_style].size;
             assert!((got - size).abs() < 0.01, "{}: {text_style} is {got}", case.name);
         }
+    }
+}
+
+#[test]
+fn scroll_areas_do_not_fade_their_edges() {
+    // A faded last row read as a band above the status bar.
+    for case in cases() {
+        assert_eq!(case.style.spacing.scroll.fade.strength, 0.0, "{}", case.name);
     }
 }
 
