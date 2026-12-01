@@ -164,6 +164,9 @@ jobs:
       - name: Pre-flight check of the signing environment
         if: steps.changes.outputs.release == 'true'
         run: sh build/tests/check-env-test.sh
+      - name: Smoke test of the built programs
+        if: steps.changes.outputs.release == 'true'
+        run: sh build/tests/smoke-test-test.sh
       - name: Install the tools
         if: steps.changes.outputs.release == 'true'
         run: |

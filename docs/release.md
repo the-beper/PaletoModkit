@@ -315,6 +315,7 @@ An empty or malformed hash or commit makes `release-validate.sh` stop with exit 
 | `tarball-test.sh` | GNU tar, gzip | The tarball packing is deterministic. |
 | `clean-dist-test.sh` | none | `build-release.sh` removes only what it makes from `dist/`. |
 | `check-env-test.sh` | `jq` | The pre-flight check of the signing environment, on saved API answers and a stub of `gh`. |
+| `smoke-test-test.sh` | none | `smoke-test.sh` passes a good install tree and fails on each defect, with fake programs. |
 | `release-sim.sh`, `flatpak-repo-test.sh` | `flatpak`, `ostree`, `gpg` (and `git`, `jq`, `tar`, `curl` for the first) | The whole pipeline, and signing with the real flatpak client. |
 
 A test prints `SKIP` and exits 77 when a tool is missing. They use throwaway keys and folders, no network and no GitHub, and never touch your real Flatpak installation or home. In the simulation `RELEASE_SIM=1` makes the scripts refuse a remote, repository or site on GitHub.
@@ -323,6 +324,7 @@ A test prints `SKIP` and exits 77 when a tool is missing. They use throwaway key
 sh build/tests/tarball-test.sh           # the tarball packing is deterministic
 sh build/tests/clean-dist-test.sh        # the release build leaves foreign files in dist/ alone
 sh build/tests/check-env-test.sh         # the pre-flight check of the signing environment
+sh build/tests/smoke-test-test.sh        # the smoke test of the built programs, on fake programs
 sh build/tests/release-sim.sh            # the whole pipeline against a local remote and a stub of gh
 sh build/tests/release-sim.sh -l         # list the scenarios
 sh build/tests/release-sim.sh <name>     # one scenario

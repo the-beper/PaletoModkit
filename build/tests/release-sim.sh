@@ -605,6 +605,9 @@ ENGINE
     assert_log "$SIM/engine.log" "--privileged"
     assert_log "$SIM/engine.log" "@sha256:"
     assert_log "$SIM/engine.log" "export FLATPAK_SYSTEM_DIR=/work/flatpak"
+    # the smoke test runs in the finished build, on the Platform, with the version of Cargo.toml
+    assert_log "$SIM/engine.log" "flatpak build --runtime /work/build sh -s /app \"\$APP_VERSION\" < build/smoke-test.sh"
+    assert_log "$SIM/engine.log" "APP_VERSION=$(kv "$SIM/bfout/flatpak-build.txt" version)"
     if grep -q -i 'gnupg\|GPG' "$SIM/engine.log"; then fail "the container was given something about GPG"; fi
     # what a release verify makes of the exported repository
     run "$SIM/bf.log" in_dir "$w" sh build/release-verify.sh builds --tag v1.5.1 --commit "$(git -C "$w" rev-parse HEAD)" --flatpak "$SIM/bfout" --out "$SIM/bfverified"
