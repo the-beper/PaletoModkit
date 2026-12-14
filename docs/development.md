@@ -11,7 +11,7 @@
 
 ## Project layout
 
-A Cargo workspace, in Rust (edition 2024, Rust 1.95 or later):
+A Cargo workspace, in Rust (edition 2024, Rust 1.98 or later):
 
 | Crate | What it holds |
 | :--- | :--- |

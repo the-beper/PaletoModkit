@@ -79,7 +79,7 @@ cd paleto-modkit-*
 
 ## Build from source
 
-You need Rust 1.95 or later and the usual build tools. The converter also needs the .NET 10 SDK, or podman (the build script then uses Microsoft's .NET SDK container). The converter's source is a git submodule, so clone with `--recurse-submodules` (or run `git submodule update --init` in an existing clone):
+You need Rust 1.98 or later and the usual build tools. The converter also needs the .NET 10 SDK, or podman (the build script then uses Microsoft's .NET SDK container). The converter's source is a git submodule, so clone with `--recurse-submodules` (or run `git submodule update --init` in an existing clone):
 
 ```bash
 git clone --recurse-submodules https://github.com/the-beper/PaletoModkit.git
