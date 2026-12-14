@@ -214,7 +214,7 @@ impl TextureView {
             ui.label(RichText::new("This texture cannot be shown.").weak());
             return request;
         };
-        let size = handle.size_vec2();
+        let size = handle.resolution_vec2();
         let area = ui.available_size();
         let scale = (area.x / size.x).min(area.y / size.y).min(8.0);
         let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());

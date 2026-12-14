@@ -529,7 +529,13 @@ impl App {
         let slot_width = icon_width(ui);
         // Type and size give up room first when the list is narrow; the name keeps the rest.
         let width = ui.available_width();
-        let mut table = TableBuilder::new(ui)
+        // Tables pad their cells with a fixed margin of their own. Half the item spacing on each side, as Grid does, lets the density setting space the rows. The table reaches that margin past the list's sides, so the names line up with the toolbar and a highlighted row still has room around its icon. It is laid out in a child that does not move this Ui's cursor, so it must stay the last thing drawn here.
+        let margin = half_spacing(ui.spacing().item_spacing);
+        let sides = egui::Margin { top: 0, bottom: 0, ..margin };
+        let list = egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap() + sides).layout(*ui.layout());
+        let mut list = ui.new_child(list);
+        let mut table = TableBuilder::new(&mut list)
+            .cell_margin(margin)
             .striped(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -721,6 +727,12 @@ fn tree_entries(dir: &Path, game: Option<&Game>, show_originals: bool, all_files
         .collect();
     entries.sort_by_key(|e| (!e.is_dir, e.name.to_ascii_lowercase()));
     entries
+}
+
+/// `spacing` split between the two sides of a cell, in whole points.
+fn half_spacing(spacing: egui::Vec2) -> egui::Margin {
+    let [x, y] = [spacing.x, spacing.y].map(|s| s.round() as i8);
+    egui::Margin { left: x / 2, right: x - x / 2, top: y / 2, bottom: y - y / 2 }
 }
 
 fn icon_galley(ui: &egui::Ui, class: FileClass) -> std::sync::Arc<egui::Galley> {

@@ -289,7 +289,7 @@ mod tests {
         for m in &meshes {
             for zoom in [0.2, 20.0] {
                 let image = render(m, &[], [32, 16], START_YAW, 1.5, zoom, true);
-                assert_eq!(image.size, [32, 16]);
+                assert_eq!(image.resolution(), [32, 16]);
             }
         }
     }

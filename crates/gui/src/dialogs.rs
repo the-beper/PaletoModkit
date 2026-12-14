@@ -234,7 +234,7 @@ const ITEM_GAP: f32 = SPACE_M;
 
 /// A picture as large as it fits in `room`, in the middle of its width.
 fn show_picture(ui: &mut egui::Ui, texture: &egui::TextureHandle, room: egui::Vec2) {
-    let size = fit(texture.size_vec2(), room);
+    let size = fit(texture.resolution_vec2(), room);
     ui.allocate_ui_with_layout(egui::vec2(room.x, size.y), egui::Layout::top_down(egui::Align::Center), |ui| ui.add(egui::Image::new(texture).fit_to_exact_size(size)));
 }
 

@@ -1,4 +1,4 @@
-//! The layout at the smallest window, the lists and the preview down to the status bar, the sort headers from the keyboard, the side tree's rows as click targets, and names that line up after any icon.
+//! The layout at the smallest window, the lists and the preview down to the status bar, the sort headers from the keyboard, the side tree's rows as click targets, names that line up after any icon, and file list rows spaced by the density and in line with the toolbar.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use paleto_core::ArchivePath;
-use paleto_modkit::settings::{SortBy, TextSize};
+use paleto_modkit::settings::{Density, SortBy, TextSize};
 use paleto_modkit::{App, Location, Settings};
 use paleto_rpf::ArchiveEditor;
 
@@ -182,6 +182,29 @@ fn names_start_at_the_same_x_after_any_icon() {
     let lefts: Vec<f32> = names.iter().map(|name| harness.get_by_label(name).rect().left()).collect();
     for (name, left) in names.iter().zip(&lefts) {
         assert!((left - lefts[0]).abs() < 0.5, "{name} starts at {left}, {} at {}", names[0], lefts[0]);
+    }
+}
+
+#[test]
+fn the_file_list_rows_follow_the_density_and_line_up_with_the_toolbar() {
+    let (_dir, root) = fake_game();
+    for (density, label) in Density::ALL {
+        let mut harness = Harness::builder().with_size([1000.0, 700.0]).build_eframe(|cc| App::new(cc));
+        let ctx = harness.ctx.clone();
+        harness.state_mut().set_settings(Settings { density, ..Settings::default() }, &ctx);
+        open_data(&mut harness, &root);
+        let spacing = harness.ctx.global_style().spacing.clone();
+        let (a, b) = (harness.get_by_label("a.txt").rect(), harness.get_by_label("b.png").rect());
+        // A row is the text with the density's padding, at least a control tall, and rows are an item spacing apart, as elsewhere in the app.
+        let pitch = (a.height() + density.row_padding()).max(spacing.interact_size.y) + spacing.item_spacing.y;
+        assert!((b.top() - a.top() - pitch).abs() < 0.5, "{label} density: rows are {} apart, not {pitch}", b.top() - a.top());
+        let name = harness.get_by_label("Sort by name").rect();
+        let tools = harness.get_by_label_contains("Add files").rect();
+        assert!((name.left() - tools.left()).abs() < 0.5, "{label} density: the Name header starts at {}, the toolbar at {}", name.left(), tools.left());
+        // A highlighted row is not flush with its icon: the row fills reach half an item spacing left of the names.
+        let stripe = harness.ctx.global_style().visuals.faint_bg_color;
+        let fill = painted(&harness).iter().filter(|(_, f, pos, _)| *f == stripe && pos.x > 200.0).map(|s| s.2.x).fold(f32::MAX, f32::min);
+        assert!(fill <= name.left() - spacing.item_spacing.x / 2.0 + 0.5, "{label} density: the striped rows start at {fill}, the names at {}", name.left());
     }
 }
 

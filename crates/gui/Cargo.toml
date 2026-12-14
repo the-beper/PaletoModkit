@@ -14,10 +14,10 @@ path = "src/main.rs"
 paleto-core.workspace = true
 paleto-formats.workspace = true
 paleto-rpf.workspace = true
-eframe = { version = "0.37", features = ["persistence"] }
+eframe = { version = "0.38", features = ["persistence"] }
 # The icons and emoji in the labels come from bundled fonts: system ones sit at another height.
-egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
-egui_extras = { version = "0.37", features = ["image"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.38", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pulseaudio = "0.3"
 rfd = "0.18"
@@ -31,7 +31,7 @@ futures-lite = "2"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [dev-dependencies]
-eframe = "0.37"
-egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
+eframe = "0.38"
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }

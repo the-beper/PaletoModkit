@@ -100,7 +100,7 @@ downloads, once and checked against fixed SHA-256 sums:
 ## Fonts in the binary (egui's defaults) — mixed licences
 
 egui draws its text and icons with the fonts of
-[epaint_default_fonts](https://crates.io/crates/epaint_default_fonts) (0.37),
+[epaint_default_fonts](https://crates.io/crates/epaint_default_fonts) (0.38),
 compiled into `paleto-modkit`. Each font keeps its own licence; the texts are
 in that crate's `fonts/` folder:
 
