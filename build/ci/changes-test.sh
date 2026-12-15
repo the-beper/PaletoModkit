@@ -50,6 +50,7 @@ expect false true third_party/codewalker
 expect true true crates/core/src/lib.rs
 expect true true Cargo.toml
 expect true true Cargo.lock
+expect true true rust-toolchain.toml
 expect true true deny.toml
 expect true true .gitattributes
 expect true true .github/workflows/ci.yml

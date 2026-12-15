@@ -63,10 +63,11 @@ jobs:
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.changes.outputs.rust == 'true'
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          components: clippy
+      - name: Install Rust (rust-toolchain.toml)
+        if: steps.changes.outputs.rust == 'true'
+        run: |
+          rustup toolchain install --no-self-update
+          rustc -V
       - if: steps.changes.outputs.rust == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -103,20 +104,17 @@ jobs:
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
+      # `rustup default` would lose to rust-toolchain.toml, so the version goes in RUSTUP_TOOLCHAIN, which wins over the file, for this and the later steps.
       - name: Read rust-version from Cargo.toml
-        id: msrv
         if: steps.changes.outputs.rust == 'true'
         run: |
           version=$(sed -n 's/^rust-version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -n1)
           [ -n "$version" ] || { echo "no rust-version in Cargo.toml" >&2; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
       - name: Install the declared Rust
         if: steps.changes.outputs.rust == 'true'
-        env:
-          MSRV: ${{ steps.msrv.outputs.version }}
         run: |
-          rustup toolchain install "$MSRV" --profile minimal --no-self-update
-          rustup default "$MSRV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -V
       - if: steps.changes.outputs.rust == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

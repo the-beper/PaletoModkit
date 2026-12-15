@@ -324,7 +324,7 @@ All are bumped by hand, in a pull request, and then tried with `build-only` (see
 | Flathub SDK, Rust and .NET extensions | `SDK_COMMIT`, `RUST_EXT_COMMIT`, `DOTNET_EXT_COMMIT` | `flatpak remote-info --user --show-commit flathub org.freedesktop.Sdk//<FLATPAK_RUNTIME>` (use a throwaway `FLATPAK_USER_DIR`; the same for the `rust-stable` and `dotnet10` extension ids) |
 | appimagetool | `APPIMAGETOOL_URL`, `APPIMAGETOOL_SHA256` | Download into an empty folder, run `sha256sum`; compare with the `digest` of `gh api repos/AppImage/appimagetool/releases/tags/<tag> --jq '.assets[] \| [.name,.digest]'` |
 | AppImage runtime | `APPIMAGE_RUNTIME_URL`, `APPIMAGE_RUNTIME_SHA256` | The same, for `AppImage/type2-runtime`. appimagetool 1.9 or later fetches its own runtime unless given one, so it is pinned too. |
-| Rust | `RUST_VERSION` in `release.yml` | The Flatpak uses the SDK extension, so check that both build with the same version |
+| Rust | `channel` in `rust-toolchain.toml` | Must equal the rustc of the `rust-stable` extension at `RUST_EXT_COMMIT`, so change `channel` and the commit in the same pull request. `build-flatpak.sh` stops when they differ and prints the extension's rustc. |
 | .NET SDK | `DOTNET_VERSION` in `release.yml` | The same with `DOTNET_EXT_COMMIT` |
 
 An empty or malformed hash or commit makes `validate.sh` stop with exit 2. `fetch-pinned.sh` stops with exit 2 when a download does not match its hash, and runs nothing it did not check. The Flatpak build updates the SDK to the pinned commits and checks them with `flatpak info --show-commit`. The Flatpak id (`io.github.the_beper.PaletoModkit`), the app branch `master` and the key fingerprint are not pins: do not change them.
@@ -336,7 +336,7 @@ An empty or malformed hash or commit makes `validate.sh` stop with exit 2. `fetc
 | `tarball-test.sh` | GNU tar, gzip | The tarball packing is deterministic. |
 | `clean-dist-test.sh` | none | `build-release.sh` removes only what it makes from `dist/`. |
 | `check-env-test.sh` | `jq` | The pre-flight check of the signing environment, on saved API answers and a stub of `gh`. |
-| `pins-test.sh` | none | Runtime branch and sandbox permissions agree across `release.conf`, the manifest and the allowlist; `sign-flatpak` and `publish` need `ci-gate`; `publish` needs `attest`; `attest` has only attestation permissions. Altered copies must fail. |
+| `pins-test.sh` | none | Runtime branch and sandbox permissions agree across `release.conf`, the manifest and the allowlist; `sign-flatpak` and `publish` need `ci-gate`; `publish` needs `attest`; `attest` has only attestation permissions; `rust-toolchain.toml` pins a full Rust version. Altered copies must fail. |
 | `smoke-test-test.sh` | none | `smoke-test.sh` passes a good install tree and fails on each defect, with fake programs. |
 | `simulate.sh`, `repo-test.sh` | `flatpak`, `ostree`, `gpg` (and `git`, `jq`, `tar`, `curl` for the first) | The whole pipeline, and signing with the real flatpak client. |
 
@@ -347,7 +347,7 @@ sh build/release/tarball-test.sh     # the tarball packing is deterministic
 sh build/clean-dist-test.sh          # the release build leaves foreign files in dist/ alone
 sh build/release/check-env-test.sh   # the pre-flight check of the signing environment
 sh build/smoke-test-test.sh          # the smoke test of the built programs, on fake programs
-sh build/release/pins-test.sh        # runtime branch, sandbox permissions, CI gate and attest wiring
+sh build/release/pins-test.sh        # runtime branch, sandbox permissions, Rust pin, CI gate and attest wiring
 sh build/release/simulate.sh         # the whole pipeline against a local remote and a stub of gh
 sh build/release/simulate.sh -l      # list the scenarios
 sh build/release/simulate.sh <name>  # one scenario

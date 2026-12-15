@@ -2,7 +2,8 @@
 # Checks, on the real files of the tree, what validate.sh also checks at tag time: the runtime branch of release.conf,
 # the manifest and the build image is one, the finish-args of the manifest are the allowlist build/flatpak/permissions.txt, and
 # signing and publishing in release.yml need the green CI gate, publish needs the attest job, and attest can write nothing but
-# attestations and holds no environment or secret. Then the same checks on altered copies, which must fail.
+# attestations and holds no environment or secret, and rust-toolchain.toml pins a full Rust version (build-flatpak.sh compares
+# it with the rustc of the Flatpak's extension). Then the same checks on altered copies, which must fail.
 # Needs no flatpak and no ostree; no network.
 #   sh build/release/pins-test.sh
 set -eu
@@ -64,6 +65,14 @@ expect_fail "second finish-args under a quoted key" same_permissions "$BUILD/rel
 expect_fail "permission added to the allowlist" same_permissions "$BUILD/release/release.conf" "$BUILD/flatpak/$ID.yml" "$T/a/add.txt"
 sed 's|^  # The reason.*|  # reworded|' "$BUILD/flatpak/$ID.yml" > "$T/m/comment.yml"
 expect_ok "comment of the manifest changed" same_permissions "$BUILD/release/release.conf" "$T/m/comment.yml" "$BUILD/flatpak/permissions.txt"
+
+# The channel as rustc --version prints it, so that build-flatpak.sh can compare the two
+rust_pinned() { grep -Eqx 'channel = "(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"' "$1"; }
+expect_ok "rust-toolchain.toml pins a full Rust version" rust_pinned "$BUILD/../rust-toolchain.toml"
+sed 's/^channel = .*/channel = "1.99"/' "$BUILD/../rust-toolchain.toml" > "$T/m/minor.toml"
+expect_fail "rust-toolchain.toml at a minor version" rust_pinned "$T/m/minor.toml"
+sed 's/^channel = .*/channel = "stable"/' "$BUILD/../rust-toolchain.toml" > "$T/m/stable.toml"
+expect_fail "rust-toolchain.toml on stable" rust_pinned "$T/m/stable.toml"
 
 # ci-gate: sign-flatpak and publish need it and run only when it succeeded
 gate_wired() { # JOB WORKFLOW
