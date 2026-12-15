@@ -91,6 +91,17 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.9.4" date="2026-12-15">
+      <description>
+        <p>A maintenance release: less redrawing on Wayland, a post-quantum key exchange for downloads, and smaller programs.</p>
+        <ul>
+          <li>On Wayland the window no longer redraws in every frame while a text field, such as the filter or a search, has focus.</li>
+          <li>HTTPS downloads (magic.dat, Script Hook V, Prefix tweaks) use the hybrid post-quantum key exchange X25519MLKEM768 when the server supports it.</li>
+          <li>The programs are built with link-time optimization: Paleto Modkit is 13% smaller, the paleto command 11%.</li>
+          <li>The tarball, the AppImage and the Flatpak are built with the same compiler, Rust 1.98.0.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.9.3" date="2026-12-01">
       <description>
         <p>A maintenance release: text previews show each line on one row beside its number, with wrapping as an option, the lists reach down to the status bar, and a crash while searching is fixed.</p>

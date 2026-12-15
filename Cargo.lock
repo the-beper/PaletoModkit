@@ -3830,7 +3830,7 @@ dependencies = [
 
 [[package]]
 name = "paleto-cli"
-version = "1.9.3"
+version = "1.9.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -3844,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "paleto-core"
-version = "1.9.3"
+version = "1.9.4"
 dependencies = [
  "libc",
  "paleto-formats",
@@ -3861,7 +3861,7 @@ dependencies = [
 
 [[package]]
 name = "paleto-formats"
-version = "1.9.3"
+version = "1.9.4"
 dependencies = [
  "flate2",
  "image",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "paleto-modkit"
-version = "1.9.3"
+version = "1.9.4"
 dependencies = [
  "eframe",
  "egui",
@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "paleto-rpf"
-version = "1.9.3"
+version = "1.9.4"
 dependencies = [
  "aes",
  "flate2",
