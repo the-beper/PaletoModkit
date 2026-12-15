@@ -60,7 +60,6 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
   MODE: ${{ inputs.mode || 'release' }}
   BOOTSTRAP: ${{ inputs.bootstrap_pages && 'true' || 'false' }}
-  RUST_VERSION: "1.98.0"
   DOTNET_VERSION: "10.0.403"
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_INCREMENTAL: 0
@@ -109,9 +108,10 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, the toolchain is pinned below
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustc -V
       - name: Tests
         run: cargo test --locked
       - name: Install what the AppImage needs

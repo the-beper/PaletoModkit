@@ -3,15 +3,19 @@ resolver = "3"
 members = ["crates/rpf", "crates/formats", "crates/core", "crates/cli", "crates/gui"]
 
 [workspace.package]
-version = "1.9.3"
+version = "1.9.4"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.98"
+publish = false
 
 [workspace.dependencies]
 paleto-rpf = { path = "crates/rpf" }
 paleto-core = { path = "crates/core" }
 paleto-formats = { path = "crates/formats" }
+
+[profile.release]
+lto = true
 
 [profile.dev.package."*"]
 opt-level = 3

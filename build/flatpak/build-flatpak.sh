@@ -101,6 +101,10 @@ pin() {
 pin "$SDK" "$SDK_COMMIT"
 pin "$RUST" "$RUST_EXT_COMMIT"
 pin "$DOTNET" "$DOTNET_EXT_COMMIT"
+# rust-toolchain.toml sets the Rust for development, CI and the release tarball and AppImage: its channel must equal this extension's rustc.
+toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+rustc=$("$(flatpak info --show-location "$RUST")/files/bin/rustc" --version | cut -d' ' -f2)
+[ "$rustc" = "$toolchain" ] || { echo "$RUST has rustc $rustc, rust-toolchain.toml says $toolchain: change both together (docs/release.md, Bumping pins)" >&2; exit 2; }
 ./build/flatpak/nuget-sources.sh
 flatpak-builder --jobs="${JOBS:-$(nproc)}" --repo=/work/repo --disable-rofiles-fuse --force-clean --default-branch=master --arch=x86_64 --state-dir=/work/state /work/build build/flatpak/io.github.the_beper.PaletoModkit.yml
 # In the finished build, as /app, on the Platform the app runs on (not the SDK, which has more libraries). The script
