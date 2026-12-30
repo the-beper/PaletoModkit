@@ -91,6 +91,16 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.9.5" date="2026-12-30">
+      <description>
+        <p>A maintenance release with updated components.</p>
+        <ul>
+          <li>The converter of Legacy files, paleto-cwconv, comes with an updated .NET 10 runtime (SDK 10.0.405).</li>
+          <li>Updated libraries, among them egui 0.38.1, zip 9.10, ureq 3.6 and zbus 6.</li>
+          <li>The tarball, the AppImage and the Flatpak are built with the same compiler, Rust 1.100.1.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.9.4" date="2026-12-15">
       <description>
         <p>A maintenance release: less redrawing on Wayland, a post-quantum key exchange for downloads, and smaller programs.</p>
