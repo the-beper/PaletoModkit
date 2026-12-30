@@ -154,6 +154,7 @@ fx_linux() {
 # synthetic app (and its Debug extension), as flatpak-builder leaves it after build-update-repo. The runtime is FLATPAK_RUNTIME of
 # CONF (default: the release.conf of the scripts, $BUILD/release). The [Context] is the one flatpak wrote for the real build, which is what
 # build/flatpak/permissions.txt maps to; FX_SOCKETS replaces its sockets line and FX_METADATA_EXTRA adds lines (printf %b) after it.
+# FX_ZLIB_LEVEL sets the compression level of the objects (the build image's compressor may differ from the one that wrote the published repository).
 fx_unsigned_repo() {
     fx_rt=$(sed -n 's/^FLATPAK_RUNTIME=//p' "${4:-$BUILD/release/release.conf}" | head -n1)
     rm -rf "$1"
@@ -174,6 +175,8 @@ APPMETA
     [ -z "${FX_METADATA_EXTRA:-}" ] || printf '%b\n' "$FX_METADATA_EXTRA" >> "$1/app/metadata"
     printf '#!/bin/sh\necho hello\n' > "$1/app/files/bin/hello"
     echo "build $(fx_nonce)" > "$1/app/files/share/build-id"
+    # the same in every release, and big and irregular enough that its compressed size depends on the zlib level (FX_ZLIB_LEVEL)
+    awk 'BEGIN { s = 1; for (i = 0; i < 3000; i++) { s = (s * 75 + 74) % 65537; printf "%d %d\n", s, i } }' > "$1/app/files/share/data"
     cp "$2" "$1/app/files/share/metainfo/$3.metainfo.xml"
     cp "$2" "$1/app/export/share/metainfo/$3.metainfo.xml"
     cat > "$1/dbg/metadata" <<DBGMETA
@@ -184,6 +187,7 @@ sdk=org.freedesktop.Sdk/x86_64/$fx_rt
 DBGMETA
     echo "debug $(fx_nonce)" > "$1/dbg/usr/lib/debug/x"
     ostree --repo="$1/repo" init --mode=archive-z2
+    [ -z "${FX_ZLIB_LEVEL:-}" ] || ostree --repo="$1/repo" config set archive.zlib-level "$FX_ZLIB_LEVEL"
     flatpak build-export --no-update-summary "$1/repo" "$1/app" master > /dev/null
     flatpak build-export --no-update-summary --runtime "$1/repo" "$1/dbg" master > /dev/null
     flatpak build-update-repo "$1/repo" > /dev/null

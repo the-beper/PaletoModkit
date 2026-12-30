@@ -1561,6 +1561,8 @@ xa.metadata=x"; }
     # shellcheck disable=SC2329
     mut_badsize() { HX_DROP=xa.download-size; hx_commit "$1" "--add-metadata=xa.download-size=$(hx_u64 1)"; HX_DROP=""; }
     # shellcheck disable=SC2329
+    mut_badinstalled() { HX_DROP=xa.installed-size; hx_commit "$1" "--add-metadata=xa.installed-size=$(hx_u64 1)"; HX_DROP=""; }
+    # shellcheck disable=SC2329
     mut_badfrom() { HX_DROP=xa.from_commit; hx_commit "$1" "--add-metadata=xa.from_commit='$(printf 'f%.0s' $(seq 64))'"; HX_DROP=""; }
     # a delta planted in the prepared repository, which the summary would list: deleted, not refused
     # shellcheck disable=SC2329
@@ -1632,8 +1634,9 @@ xa.metadata=x"; }
     hx_refuse nosize mut_nosize "other metadata keys than"
     hx_refuse newlinekey mut_newlinekey "other metadata keys than"
     hx_refuse badxaref mut_badxaref "another xa.ref"
-    hx_refuse badmeta mut_badmeta "xa.metadata or the sizes"
-    hx_refuse badsize mut_badsize "xa.metadata or the sizes"
+    hx_refuse badmeta mut_badmeta "xa.metadata or xa.installed-size"
+    hx_refuse badinstalled mut_badinstalled "xa.metadata or xa.installed-size"
+    hx_refuse badsize mut_badsize "xa.download-size of the new commit"
     hx_refuse badfrom mut_badfrom "verified build's commit"
     hx_refuse tamper mut_tamper "differs"
     hx_refuse subject mut_subject "subject or the body"
@@ -1682,6 +1685,32 @@ xa.metadata=x"; }
     run "$d/hx.fresh3.log" hx_check "$d/preparedf" --fresh
     assert_rc "check of a stable release prepared as a fresh repository" 3
     assert_eq "keyrings left" 0 "$(leftover_gnupg)"
+}
+
+# The build image of a release may compress the objects differently from the one that wrote gh-pages (here level 1, gh-pages has
+# the default level). build-commit-from keeps the objects gh-pages holds, so the new commit has the xa.download-size of the
+# objects in the repository and not the build's: the release goes through (sc_sign_hostile_prepared refuses a size that the
+# objects do not add up to).
+sc_other_compression() {
+    commit_release 1.6.0
+    tag_release v1.6.0
+    FX_ZLIB_LEVEL=1 pipeline 1 v1.6.0 release
+    assert_eq "failed job" "" "$PIPE_FAIL"
+    d=$LIVE/runs/1
+    t=$SIM/oc
+    rm -rf "$t"
+    mkdir -p "$t/u" "$t/p"
+    tar -C "$t/u" -xf "$d/fp/flatpak-unsigned-repo.tar"
+    tar -C "$t/p" -xf "$d/prepared/flatpak-prepared-repo.tar"
+    # share/data is in the build and in gh-pages with the same content: the prepared repository keeps the compressed bytes of gh-pages
+    sum=$(ostree --repo="$t/u/repo" ls -C "$APP_REF" /files/share/data | awk '{ print $5 }')
+    obj=objects/$(printf '%s' "$sum" | cut -c1-2)/$(printf '%s' "$sum" | cut -c3-).filez
+    [ -f "$t/u/repo/$obj" ] && [ -f "$t/p/repo/$obj" ] || fail "the object of share/data ($sum) is not in both the build and the prepared repository"
+    if cmp -s "$t/u/repo/$obj" "$t/p/repo/$obj"; then fail "share/data has the same compressed bytes in the build and in the prepared repository: the scenario proves nothing"; fi
+    xa_size() { ostree --repo="$1" show --print-metadata-key=xa.download-size "$APP_REF"; }
+    if [ "$(xa_size "$t/u/repo")" = "$(xa_size "$t/p/repo")" ]; then fail "the build and the prepared commit have the same xa.download-size: the scenario proves nothing"; fi
+    assert_eq "xa.download-size of the prepared app commit" "uint64 $(R=$t/p/repo A=$APP_REF lib_run 'download_size "$R" "$A"')" "$(xa_size "$t/p/repo")"
+    assert_eq "xa.download-size of the build" "uint64 $(R=$t/u/repo A=$APP_REF lib_run 'download_size "$R" "$A"')" "$(xa_size "$t/u/repo")"
 }
 
 # the same for the result of the signing job: finish takes the mode and the parents from the record of the check job, not from
@@ -2385,6 +2414,27 @@ sc_lib_checks() {
     ccp "a grant in xa.metadata only" 2 "$real" "$real\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk"
     ccp "a grant in /metadata only" 2 "$real\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk" "$real"
     ccp "an escape in xa.metadata" 2 "$real" "$real\n\n[Environment]\nA=\\\\x"
+    # download_size: the .filez objects of every entry that is not a directory, a file that occurs twice counted twice
+    ds=$SIM/ds
+    rm -rf "$ds" "$ds.t"
+    mkdir -p "$ds.t/sub"
+    echo hello > "$ds.t/a"
+    echo hello > "$ds.t/sub/b"
+    echo other > "$ds.t/c"
+    ln -s a "$ds.t/l"
+    ostree --repo="$ds" init --mode=archive-z2
+    ostree --repo="$ds" commit -b ds --tree=dir="$ds.t" > /dev/null
+    ds_obj() { ostree --repo="$ds" ls -C ds "$1" | awk '{ print $5 }'; }
+    ds_size() { stat -c %s "$ds/objects/$(printf '%s' "$1" | cut -c1-2)/$(printf '%s' "$1" | cut -c3-).filez"; }
+    assert_eq "equal files share an object" "$(ds_obj /a)" "$(ds_obj /sub/b)"
+    want=$(( $(ds_size "$(ds_obj /a)") * 2 + $(ds_size "$(ds_obj /c)") + $(ds_size "$(ds_obj /l)") ))
+    assert_eq "the download size of a tree" "$want" "$(R=$ds lib_run 'download_size "$R" ds')"
+    mv "$ds/objects/$(ds_obj /c | cut -c1-2)/$(ds_obj /c | cut -c3-).filez" "$ds.gone"
+    if R=$ds lib_run 'download_size "$R" ds' > /dev/null 2>&1; then fail "the download size of a tree with a missing object is worked out"; fi
+    rm -rf "$ds.bare"
+    ostree --repo="$ds.bare" init --mode=bare-user
+    ostree --repo="$ds.bare" commit -b ds --tree=dir="$ds.t" > /dev/null
+    if R=$ds.bare lib_run 'download_size "$R" ds' > /dev/null 2>&1; then fail "the download size of a tree in a bare repository is worked out"; fi
     # the public key file
     cat "$KEYS/K.pub" "$KEYS/A.pub" > "$SIM/two.pub"
     assert_eq "fingerprint of one key" "$FPR_K" "$(lib_run "pubkey_fpr \"$KEYS/K.pub\"")"
@@ -2839,7 +2889,7 @@ empty_pin identity_change prerelease main_moved tag_not_on_main build_failure co
 gpg_missing gpg_wrong_key gpg_corrupt tampered_signed interrupted_upload listing_lag interrupted_edit interrupted_push pages_wait rerun_same_tag same_tag_new_content downgrade concurrent
 gh_pages_missing another_writer tag_moved legacy_record publish_flatpak sign_fresh_and_verify
 pages_second_key pages_other_key pages_record_unreadable pages_symlink pages_budget sign_secret_env gpg_two_keys lib_checks check_head pages_key_bytes sign_prepared_checks
-pages_hostile_config sign_hostile_prepared sign_hostile_result signed_deltas sign_pins check_split check_compromised forged_skip replay_pages
+pages_hostile_config sign_hostile_prepared other_compression sign_hostile_result signed_deltas sign_pins check_split check_compromised forged_skip replay_pages
 runtime_pins permissions_manifest permissions_built build_flatpak_runtime pages_summary ci_gate_result ci_gate_waiting ci_gate_malformed ci_gate_decoys attest_publish attest_dispatch attest_missing attest_files"
 if [ "${1:-}" = -l ]; then echo "$SCENARIOS" | tr '\n' ' '; echo; exit 0; fi
 

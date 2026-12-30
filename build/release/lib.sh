@@ -656,14 +656,30 @@ unknown_keys() { awk -v ok="$1" 'BEGIN { n = split(ok, a, " "); for (i = 1; i <=
 # keys_are "KEY..." < LIST: the lines of LIST, sorted, are exactly the KEYs (duplicates count).
 keys_are() { [ "$(LC_ALL=C sort)" = "$(printf '%s\n' "$1" | tr ' ' '\n' | LC_ALL=C sort)" ]; }
 
-# xa_sum REPO REF: SHA-256 of the printed xa.ref, xa.metadata and sizes of the head commit of a ref. flatpak build-commit-from
-# keeps these four as the build made them (it adds xa.from_commit, the commit of the build), so the sum of the new commit is
-# the one of the unsigned build.
+# xa_sum REPO REF: SHA-256 of the printed xa.ref, xa.metadata and xa.installed-size of the head commit of a ref. flatpak
+# build-commit-from keeps these as the build made them (it adds xa.from_commit, the commit of the build), so the sum of the
+# new commit is the one of the unsigned build. Not xa.download-size: build-commit-from keeps the objects the published
+# repository holds already and takes the sizes of their compressed bytes, which another build image may have written
+# differently (see download_size).
 xa_sum() {
-    for xs_k in xa.ref xa.metadata xa.download-size xa.installed-size; do
+    for xs_k in xa.ref xa.metadata xa.installed-size; do
         printf '%s=' "$xs_k"
         ostree --repo="$1" show --print-metadata-key="$xs_k" "$2" 2> /dev/null || echo none
     done | sha256sum | cut -d' ' -f1
+}
+
+# download_size REPO COMMIT: the xa.download-size that flatpak (1.14.6) writes for COMMIT, from the objects of REPO: the sizes
+# on disk of the .filez file of every entry of the tree that is not a directory, each entry counted (a file that occurs twice
+# counts twice). REPO must be an archive repository; fails with a message if it is not, or if an object is missing.
+download_size() {
+    ds_ls=$(ostree --repo="$1" ls -R -C "$2" 2> /dev/null) || { echo "download_size: cannot list $2 in $1" >&2; return 1; }
+    { (cd "$1/objects" 2> /dev/null && find . -type f -name '*.filez' -printf 'size %P %s\n') || true; printf '%s\n' "$ds_ls" | sed 's/^/entry /'; } | awk '
+        $1 == "size" { n = $2; sub(/\//, "", n); sub(/\.filez$/, "", n); size[n] = $3; next }
+        $2 ~ /^d/ { next }
+        $2 !~ /^[-l][0-7]+$/ || length($6) != 64 || $6 ~ /[^0-9a-f]/ { print "download_size: unreadable entry: " $0 > "/dev/stderr"; bad = 1; exit }
+        !($6 in size) { print "download_size: no .filez object for " $6 " (not an archive repository, or an object is missing)" > "/dev/stderr"; bad = 1; exit }
+        { total += size[$6] }
+        END { if (bad) exit 1; printf "%.0f\n", total }'
 }
 
 # commit_time REPO COMMIT: the date of a commit, in seconds since 1970; fails if there is none.

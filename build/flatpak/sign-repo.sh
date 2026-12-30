@@ -26,8 +26,9 @@
 #       one, see repo_config); deletes the old summary files and static deltas; compares the content checksums of the app and Debug commits
 #       with release-manifest.txt, which the verify job made from the build output on its own; and checks every head that is
 #       not the published one (the new commits): parent, ref binding, exactly the metadata keys of an honest run, xa.ref,
-#       xa.metadata and the sizes as the verified build had them, subject and body, no detached metadata, date; and that
-#       the other heads are byte for byte the published ones. A release candidate goes with --fresh and a stable release never does.
+#       xa.metadata and xa.installed-size as the verified build had them, xa.download-size as the sum of the objects of the
+#       repository (download_size), subject and body, no detached metadata, date; and that the other heads are byte for byte the
+#       published ones. A release candidate goes with --fresh and a stable release never does.
 #       Everything the key will ever read is checked here. Writes to --out, for the signing job: flatpak-checked-repo.tar (the
 #       checked repository, tarred by this job from a plain tree), signlist (the refs and commits that --sign may sign: the new
 #       heads, as they are now), prepared.txt (the description of the preparation), base.txt (the mode, gh-pages and the published
@@ -375,9 +376,11 @@ check_output() {
 # one $SITE/repo): it continues the published head of its ref, says it belongs to it, has exactly the metadata keys of an
 # honest run and no detached metadata (the signature of --sign goes there), and is dated between the published head and a
 # little after now. With XA_SUM and FROM_COMMIT (app and Debug, from the manifest of the verify job): xa.ref is the ref,
-# xa.metadata and the sizes are the build's (xa_sum) and xa.from_commit is the build's commit. The subject and body, which
-# users see in "flatpak remote-info --log", are what --prepare passes to build-commit-from for app and Debug and what
-# build-update-repo writes ("Update", no body) for the appstream commits. Not compared: the data of the appstream commits.
+# xa.metadata and xa.installed-size are the build's (xa_sum), xa.from_commit is the build's commit, and xa.download-size is the
+# sum of the objects in $WORK/repo (download_size), not the build's: build-commit-from keeps the objects that the published
+# repository holds, which another build image may have compressed differently. The subject and body, which users see in
+# "flatpak remote-info --log", are what --prepare passes to build-commit-from for app and Debug and what build-update-repo
+# writes ("Update", no body) for the appstream commits. Not compared: the data of the appstream commits.
 check_new_commit() {
     chain_ok "$WORK/repo" "$2" "$3" || die 2 "$1: the new commit $2 does not continue the published head ${3:-(there is none)}"
     [ "$(ostree --repo="$WORK/repo" show --print-metadata-key=ostree.ref-binding "$2" 2> /dev/null)" = "['$1']" ] || die 2 "$1: the new commit $2 is not bound to its own ref (ostree.ref-binding)"
@@ -389,7 +392,9 @@ check_new_commit() {
     printf '%s\n' "$nc_keys" | keys_are "$nc_want" || die 2 "$1: the new commit $2 has other metadata keys than $nc_want: $(printf '%s' "$nc_keys" | tr '\n' ' ')"
     if [ -n "${4:-}" ]; then
         [ "$(ostree --repo="$WORK/repo" show --print-metadata-key=xa.ref "$2" 2> /dev/null)" = "'$1'" ] || die 2 "$1: the new commit $2 has another xa.ref than its ref"
-        [ "$(xa_sum "$WORK/repo" "$1")" = "$4" ] || die 2 "$1: xa.metadata or the sizes of the new commit $2 are not the verified build's"
+        [ "$(xa_sum "$WORK/repo" "$1")" = "$4" ] || die 2 "$1: xa.metadata or xa.installed-size of the new commit $2 are not the verified build's"
+        nc_dl=$(download_size "$WORK/repo" "$2") || die 2 "$1: cannot work out the download size of the new commit $2"
+        [ "$(ostree --repo="$WORK/repo" show --print-metadata-key=xa.download-size "$2" 2> /dev/null)" = "uint64 $nc_dl" ] || die 2 "$1: xa.download-size of the new commit $2 is not the $nc_dl bytes of its objects"
         [ "$(ostree --repo="$WORK/repo" show --print-metadata-key=xa.from_commit "$2" 2> /dev/null)" = "'$5'" ] || die 2 "$1: xa.from_commit of the new commit $2 is not the verified build's commit"
     fi
     nc_time=$(commit_time "$WORK/repo" "$2") || die 2 "$1: cannot read the date of $2"
