@@ -200,9 +200,9 @@ jobs:
           ACTIONLINT_VERSION: "1.7.12"
           # From the release's own checksums file (actionlint_1.7.12_checksums.txt), linux amd64 tarball.
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-          ZIZMOR_VERSION: "1.31.1"
+          ZIZMOR_VERSION: "1.34.0"
           # The digest GitHub shows for the release asset zizmor-x86_64-unknown-linux-gnu.tar.gz.
-          ZIZMOR_SHA256: d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99
+          ZIZMOR_SHA256: 00033f081cb32597a3b65c1eb127d463fa2ea3a568ff3f0c0a0b7eeb4c0fed50
         run: |
           dir="$RUNNER_TEMP/lint-tools"
           mkdir -p "$dir"
