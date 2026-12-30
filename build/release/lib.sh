@@ -668,18 +668,62 @@ xa_sum() {
     done | sha256sum | cut -d' ' -f1
 }
 
+# tree_objects REPO COMMIT: a line "CONTENT_SIZE FILEZ_SIZE CHECKSUM PATH" for every entry of the tree of COMMIT that is not a
+# directory (a file that occurs twice is listed twice): its size as content and the size on disk of its .filez object. REPO
+# must be an archive repository; fails with a message if it is not, if an object is missing or if a line of the listing is
+# not an entry.
+tree_objects() {
+    to_ls=$(ostree --repo="$1" ls -R -C "$2" 2> /dev/null) || { echo "tree_objects: cannot list $2 in $1" >&2; return 1; }
+    { (cd "$1/objects" 2> /dev/null && find . -mindepth 2 -maxdepth 2 -type f -name '*.filez' -printf 'size %P %s\n') || true; printf '%s\n' "$to_ls" | sed 's/^/entry /'; } | awk '
+        $1 == "size" { n = $2; sub(/\//, "", n); sub(/\.filez$/, "", n); if (length(n) == 64 && n !~ /[^0-9a-f]/ && substr($2, 3, 1) == "/") size[n] = $3; next }
+        $2 ~ /^d/ { next }
+        $2 !~ /^[-l][0-7]+$/ || length($6) != 64 || $6 ~ /[^0-9a-f]/ { print "tree_objects: unreadable entry: " $0 > "/dev/stderr"; bad = 1; exit }
+        !($6 in size) { print "tree_objects: no .filez object for " $6 " (not an archive repository, or an object is missing)" > "/dev/stderr"; bad = 1; exit }
+        { p = $0; for (i = 1; i <= 6; i++) sub(/^ *[^ ]+/, "", p); sub(/^ +/, "", p); print $5, size[$6], $6, p }
+        END { if (bad) exit 1 }'
+}
+
 # download_size REPO COMMIT: the xa.download-size that flatpak (1.14.6) writes for COMMIT, from the objects of REPO: the sizes
 # on disk of the .filez file of every entry of the tree that is not a directory, each entry counted (a file that occurs twice
-# counts twice). REPO must be an archive repository; fails with a message if it is not, or if an object is missing.
+# counts twice). Fails like tree_objects.
 download_size() {
-    ds_ls=$(ostree --repo="$1" ls -R -C "$2" 2> /dev/null) || { echo "download_size: cannot list $2 in $1" >&2; return 1; }
-    { (cd "$1/objects" 2> /dev/null && find . -type f -name '*.filez' -printf 'size %P %s\n') || true; printf '%s\n' "$ds_ls" | sed 's/^/entry /'; } | awk '
-        $1 == "size" { n = $2; sub(/\//, "", n); sub(/\.filez$/, "", n); size[n] = $3; next }
-        $2 ~ /^d/ { next }
-        $2 !~ /^[-l][0-7]+$/ || length($6) != 64 || $6 ~ /[^0-9a-f]/ { print "download_size: unreadable entry: " $0 > "/dev/stderr"; bad = 1; exit }
-        !($6 in size) { print "download_size: no .filez object for " $6 " (not an archive repository, or an object is missing)" > "/dev/stderr"; bad = 1; exit }
-        { total += size[$6] }
-        END { if (bad) exit 1; printf "%.0f\n", total }'
+    ds_t=$(tree_objects "$1" "$2") || return 1
+    printf '%s\n' "$ds_t" | awk '{ total += $2 } END { printf "%.0f\n", total }'
+}
+
+# object_bound REPO COMMIT: succeeds if the .filez of every entry of the tree of COMMIT that is not a directory is at most its
+# content size + content size / 256 + 1024 bytes, plus the length of the target of a symbolic link: deflate adds 0.03 % at worst
+# and the header a few dozen bytes (the real objects of v1.9.5 are at most 39 bytes over their content).
+# Otherwise prints the first entry that is bigger, with both sizes, and fails. Stored or empty deflate blocks and other padding
+# change no checksum, and clients download them (xa.download-size counts them, so that check does not see them).
+object_bound() {
+    ob_t=$(tree_objects "$1" "$2") || return 1
+    printf '%s\n' "$ob_t" | awk 'NF >= 4 {
+        max = $1 + int($1 / 256) + 1024
+        target = $0; if (sub(/^.* -> /, "", target)) max += length(target)
+        if ($2 > max) { printf "%s (%s): %s bytes compressed for %s bytes of content, at most %.0f\n", $4, $3, $2, $1, max; bad = 1; exit }
+    } END { exit (bad ? 1 : 0) }'
+}
+
+# objects_kept REPO BASE: every object file that REPO and BASE both have, at the same path under objects/, is byte for byte the
+# same. Otherwise prints the first path that is not (relative to the repository) and fails. flatpak build-commit-from and
+# build-update-repo add objects and prune some but never rewrite one they find, so an honest preparation of a published
+# repository passes; an object only one of them has is not compared.
+objects_kept() {
+    [ -d "$1/objects" ] && [ -d "$2/objects" ] || return 1
+    ok_t=$(mktemp -d "${TMPDIR:-/tmp}/objects-kept.XXXXXX") || return 1
+    # find on its own, so that a directory it cannot read fails the check instead of hiding its objects
+    if (cd "$1" && find objects -type f) > "$ok_t/a.found" && (cd "$2" && find objects -type f) > "$ok_t/b.found" \
+        && LC_ALL=C sort "$ok_t/a.found" > "$ok_t/a" && LC_ALL=C sort "$ok_t/b.found" > "$ok_t/b" && LC_ALL=C comm -12 "$ok_t/a" "$ok_t/b" > "$ok_t/both"; then
+        ok_bad=""
+        while IFS= read -r ok_f; do
+            cmp -s "$1/$ok_f" "$2/$ok_f" || { ok_bad=$ok_f; break; }
+        done < "$ok_t/both"
+    else
+        ok_bad="(cannot list the objects)"
+    fi
+    rm -rf "$ok_t"
+    [ -z "$ok_bad" ] || { printf '%s\n' "$ok_bad"; return 1; }
 }
 
 # commit_time REPO COMMIT: the date of a commit, in seconds since 1970; fails if there is none.

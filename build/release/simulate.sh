@@ -1530,7 +1530,7 @@ sc_sign_hostile_prepared() {
     # shellcheck disable=SC2329
     hx_refuse() { # NAME MUTATOR PATTERN [CODE]: the check exits with CODE (2) and names the reason
         hx_make "$1" "$2"
-        [ "$(kv "$d/hx.$1/flatpak-prepared.txt" prepared_app_commit)" != "$prep_app" ] || case $1 in config | appstreamkey | appstreamsubject | tamper | tar*) ;; *) fail "$1: the mutation did not change the app commit" ;; esac
+        [ "$(kv "$d/hx.$1/flatpak-prepared.txt" prepared_app_commit)" != "$prep_app" ] || case $1 in config | appstreamkey | appstreamsubject | tamper | tamperdel | tar*) ;; *) fail "$1: the mutation did not change the app commit" ;; esac
         run "$d/hx.$1.log" hx_check "$d/hx.$1" --site "$rt/pages2"
         assert_rc "check of a prepared repository with $1" "${4:-2}"
         assert_log "$d/hx.$1.log" "$3"
@@ -1570,6 +1570,38 @@ xa.metadata=x"; }
     # a published head (it is signed already, and not on the sign list) whose commit file is not the published one
     # shellcheck disable=SC2329
     mut_tamper() { f="$1/objects/$(hx_obj "$(ostree --repo="$1" rev-parse appstream2/x86_64)").commit"; chmod u+w "$f"; printf Z >> "$f"; }
+    # a published head whose detached metadata is gone from the prepared repository: no object differs, one is missing
+    # shellcheck disable=SC2329
+    mut_tamperdel() { rm -f "$1/objects/$(hx_obj "$(ostree --repo="$1" rev-parse appstream2/x86_64)").commitmeta"; }
+    # the .filez object of a file of the app tree, by its path in the tree
+    # shellcheck disable=SC2329
+    hx_filez() { printf '%s/objects/%s.filez' "$1" "$(hx_obj "$(ostree --repo="$1" ls -C "$APP_REF" "$2" | awk '{ print $5 }')")"; }
+    # shellcheck disable=SC2329
+    hx_dlsize() { R=$1 REF=$APP_REF lib_run 'download_size "$R" "$REF"'; }
+    # padding that changes no checksum (a client reads the object up to the end of its deflate stream and takes the rest as it comes) in an
+    # object gh-pages has, and a new app commit whose xa.download-size counts the padding: the size check has nothing to say, and the
+    # padding is within the bound of an object. Only the comparison of the objects with gh-pages can see it.
+    # shellcheck disable=SC2329
+    mut_keptpad() {
+        kp_f=$(hx_filez "$1" /files/share/data)
+        [ -f "$rt/pages/repo/${kp_f#"$1"/}" ] || fail "keptpad: $kp_f is not in gh-pages: the scenario proves nothing"
+        chmod u+w "$kp_f"
+        head -c 16 /dev/zero >> "$kp_f"
+        HX_DROP=xa.download-size
+        hx_commit "$1" "--add-metadata=xa.download-size=$(hx_u64 "$(hx_dlsize "$1")")"
+        HX_DROP=""
+    }
+    # the same in a new object (the build id of this release), with more padding than an object may have
+    # shellcheck disable=SC2329
+    mut_padnew() {
+        pn_f=$(hx_filez "$1" /files/share/build-id)
+        [ ! -e "$rt/pages/repo/${pn_f#"$1"/}" ] || fail "padnew: $pn_f is in gh-pages already: the scenario proves nothing"
+        chmod u+w "$pn_f"
+        head -c 20000 /dev/zero >> "$pn_f"
+        HX_DROP=xa.download-size
+        hx_commit "$1" "--add-metadata=xa.download-size=$(hx_u64 "$(hx_dlsize "$1")")"
+        HX_DROP=""
+    }
     # shellcheck disable=SC2329
     mut_extrakey() { hx_commit "$1" --add-metadata-string=ostree.endoflife-rebase=org.example.Evil; }
     # shellcheck disable=SC2329
@@ -1638,7 +1670,14 @@ xa.metadata=x"; }
     hx_refuse badinstalled mut_badinstalled "xa.metadata or xa.installed-size"
     hx_refuse badsize mut_badsize "xa.download-size of the new commit"
     hx_refuse badfrom mut_badfrom "verified build's commit"
-    hx_refuse tamper mut_tamper "differs"
+    hx_refuse tamper mut_tamper "differs from the one on gh-pages"
+    hx_refuse tamperdel mut_tamperdel "the published head"
+    hx_refuse keptpad mut_keptpad "differs from the one on gh-pages"
+    hx_refuse padnew mut_padnew "bigger than its content allows"
+    # in both the new app commit says what its objects add up to, so the xa.download-size check alone passes them
+    for x in keptpad padnew; do
+        assert_eq "$x: xa.download-size is the sum of the objects" "uint64 $(hx_dlsize "$rt/hx.$x/repo")" "$(ostree --repo="$rt/hx.$x/repo" show --print-metadata-key=xa.download-size "$APP_REF")"
+    done
     hx_refuse subject mut_subject "subject or the body"
     hx_refuse body mut_body "subject or the body"
     hx_refuse commitmeta mut_commitmeta "commitmeta"
@@ -2429,6 +2468,34 @@ sc_lib_checks() {
     assert_eq "equal files share an object" "$(ds_obj /a)" "$(ds_obj /sub/b)"
     want=$(( $(ds_size "$(ds_obj /a)") * 2 + $(ds_size "$(ds_obj /c)") + $(ds_size "$(ds_obj /l)") ))
     assert_eq "the download size of a tree" "$want" "$(R=$ds lib_run 'download_size "$R" ds')"
+    # object_bound and objects_kept: a padded object is the first one named, objects that only one repository has are not compared
+    R=$ds lib_run 'object_bound "$R" ds' > /dev/null || fail "an honest tree is over the bound"
+    R=$ds B=$ds lib_run 'objects_kept "$R" "$B"' > /dev/null || fail "a repository differs from itself"
+    rm -rf "$ds.pad"
+    cp -a "$ds" "$ds.pad"
+    ds_pad=objects/$(ds_obj /c | cut -c1-2)/$(ds_obj /c | cut -c3-).filez
+    chmod u+w "$ds.pad/$ds_pad"
+    head -c 9000 /dev/zero >> "$ds.pad/$ds_pad"
+    if ds_over=$(R=$ds.pad lib_run 'object_bound "$R" ds'); then fail "an object 9000 bytes over its content is within the bound"; fi
+    case $ds_over in "/c "*) ;; *) fail "the entry over the bound is not named: $ds_over" ;; esac
+    if ds_diff=$(R=$ds B=$ds.pad lib_run 'objects_kept "$R" "$B"'); then fail "a padded object is taken for the published one"; fi
+    assert_eq "the changed object is named" "$ds_pad" "$ds_diff"
+    rm "$ds.pad/$ds_pad"
+    mkdir -p "$ds.pad/objects/00"
+    echo x > "$ds.pad/objects/00/$(printf '0%.0s' $(seq 62)).filez"
+    R=$ds B=$ds.pad lib_run 'objects_kept "$R" "$B"' > /dev/null || fail "objects that only one repository has are compared"
+    # A directory of objects that find cannot list fails the comparison; root lists it anyway, so this runs as another user only
+    if [ "$(id -u)" != 0 ]; then
+        chmod 0311 "$ds.pad/objects/00"
+        if R=$ds B=$ds.pad lib_run 'objects_kept "$R" "$B"' > /dev/null 2>&1; then fail "objects in a directory that cannot be listed are not compared and pass"; fi
+        chmod 0755 "$ds.pad/objects/00"
+    fi
+    # An object file outside objects/xx/ gives no size to the object of the same checksum
+    ds_before=$(R=$ds lib_run 'download_size "$R" ds')
+    mkdir "$ds/objects/$(ds_obj /c | cut -c1)"
+    head -c 1 /dev/zero > "$ds/objects/$(ds_obj /c | cut -c1)/$(ds_obj /c | cut -c2-).filez"
+    assert_eq "a decoy outside objects/xx/ is not taken for the object" "$ds_before" "$(R=$ds lib_run 'download_size "$R" ds')"
+    rm -r "$ds/objects/$(ds_obj /c | cut -c1)"
     mv "$ds/objects/$(ds_obj /c | cut -c1-2)/$(ds_obj /c | cut -c3-).filez" "$ds.gone"
     if R=$ds lib_run 'download_size "$R" ds' > /dev/null 2>&1; then fail "the download size of a tree with a missing object is worked out"; fi
     rm -rf "$ds.bare"

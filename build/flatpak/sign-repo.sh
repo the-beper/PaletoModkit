@@ -27,8 +27,10 @@
 #       with release-manifest.txt, which the verify job made from the build output on its own; and checks every head that is
 #       not the published one (the new commits): parent, ref binding, exactly the metadata keys of an honest run, xa.ref,
 #       xa.metadata and xa.installed-size as the verified build had them, xa.download-size as the sum of the objects of the
-#       repository (download_size), subject and body, no detached metadata, date; and that the other heads are byte for byte the
-#       published ones. A release candidate goes with --fresh and a stable release never does.
+#       repository (download_size), no object of the new commit bigger than its content allows (object_bound), subject and body,
+#       no detached metadata, date; that the other heads are byte for byte the published ones; and that every object file that
+#       gh-pages has too is byte for byte the published one (objects_kept; not with --fresh, which has no published repository).
+#       A release candidate goes with --fresh and a stable release never does.
 #       Everything the key will ever read is checked here. Writes to --out, for the signing job: flatpak-checked-repo.tar (the
 #       checked repository, tarred by this job from a plain tree), signlist (the refs and commits that --sign may sign: the new
 #       heads, as they are now), prepared.txt (the description of the preparation), base.txt (the mode, gh-pages and the published
@@ -378,7 +380,8 @@ check_output() {
 # little after now. With XA_SUM and FROM_COMMIT (app and Debug, from the manifest of the verify job): xa.ref is the ref,
 # xa.metadata and xa.installed-size are the build's (xa_sum), xa.from_commit is the build's commit, and xa.download-size is the
 # sum of the objects in $WORK/repo (download_size), not the build's: build-commit-from keeps the objects that the published
-# repository holds, which another build image may have compressed differently. The subject and body, which users see in
+# repository holds, which another build image may have compressed differently. Every object of the commit, with or without
+# XA_SUM, is no bigger than its content allows (object_bound). The subject and body, which users see in
 # "flatpak remote-info --log", are what --prepare passes to build-commit-from for app and Debug and what build-update-repo
 # writes ("Update", no body) for the appstream commits. Not compared: the data of the appstream commits.
 check_new_commit() {
@@ -397,6 +400,7 @@ check_new_commit() {
         [ "$(ostree --repo="$WORK/repo" show --print-metadata-key=xa.download-size "$2" 2> /dev/null)" = "uint64 $nc_dl" ] || die 2 "$1: xa.download-size of the new commit $2 is not the $nc_dl bytes of its objects"
         [ "$(ostree --repo="$WORK/repo" show --print-metadata-key=xa.from_commit "$2" 2> /dev/null)" = "'$5'" ] || die 2 "$1: xa.from_commit of the new commit $2 is not the verified build's commit"
     fi
+    nc_ob=$(object_bound "$WORK/repo" "$2") || die 2 "$1: an object of the new commit $2 is bigger than its content allows: ${nc_ob:-(cannot read the tree)}"
     nc_time=$(commit_time "$WORK/repo" "$2") || die 2 "$1: cannot read the date of $2"
     # (the part of "ostree show" after the header: the subject and the body, indented, then an empty line)
     ostree --repo="$WORK/repo" show "$2" 2> /dev/null | sed '1,/^$/d' > "$WORK/msg.got"
@@ -467,6 +471,12 @@ check_prepared() {
     [ "$(content_sum "$WORK/repo" "$DEBUG_REF")" = "$(kv_get "$MANIFEST" flatpak_debug_content)" ] || die 2 "the prepared Debug content is not the verified build"
     [ "$(ostree --repo="$WORK/repo" rev-parse "$APP_REF")" = "$(kv_get "$IN/flatpak-prepared.txt" prepared_app_commit)" ] || die 2 "the prepared app commit is not the described one"
     [ "$(ostree --repo="$WORK/repo" rev-parse "$DEBUG_REF")" = "$(kv_get "$IN/flatpak-prepared.txt" prepared_debug_commit)" ] || die 2 "the prepared Debug commit is not the described one"
+    # An honest preparation keeps every object it finds in the published repository as it is (build-commit-from and build-update-repo
+    # only add objects and prune some). The checksum of a .filez object is the one of its content, not of its compressed bytes,
+    # so padding them changes nothing that the content checks above see, and clients would download it.
+    if [ "$MODE" = site ]; then
+        co_bad=$(objects_kept "$WORK/repo" "$SITE/repo") || die 2 "the object ${co_bad:-(none named)} of the prepared repository differs from the one on gh-pages"
+    fi
     # The only commits the Sign step will sign: the heads of the four named refs that are not the published ones, as they are now.
     NOW=$(date +%s)
     : > "$WORK/signlist.new"
