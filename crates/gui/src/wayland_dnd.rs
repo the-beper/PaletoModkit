@@ -218,11 +218,11 @@ delegate_dispatch2!(State);
 /// The files behind a portal transfer key, as paths visible in the sandbox.
 fn retrieve_files(key: &str) -> Result<Vec<PathBuf>, String> {
     use std::collections::HashMap;
-    use zbus::zvariant::Value;
+    use zbus::Variant;
     let key = key.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     let files: zbus::Result<Vec<String>> = zbus::block_on(async {
         let conn = zbus::Connection::session().await?;
-        let options: HashMap<&str, Value> = HashMap::new();
+        let options: HashMap<&str, Variant> = HashMap::new();
         let reply = conn
             .call_method(
                 Some("org.freedesktop.portal.Documents"),

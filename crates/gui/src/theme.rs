@@ -82,22 +82,22 @@ impl SystemTheme {
 
 async fn follow(state: &AtomicU8, ctx: &egui::Context) -> zbus::Result<()> {
     use futures_lite::StreamExt;
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     const NAMESPACE: &str = "org.freedesktop.appearance";
     const KEY: &str = "color-scheme";
     // The value may come wrapped in a variant (older portals' Read).
-    fn scheme(value: &Value) -> u8 {
+    fn scheme(value: &Variant) -> u8 {
         match value {
-            Value::U32(v) => *v as u8,
-            Value::Value(inner) => scheme(inner),
+            Variant::U32(v) => *v as u8,
+            Variant::Variant(inner) => scheme(inner),
             _ => 0,
         }
     }
     let conn = zbus::Connection::session().await?;
     let proxy = zbus::Proxy::new(&conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings").await?;
     let mut changes = proxy.receive_signal("SettingChanged").await?;
-    let current: zbus::Result<OwnedValue> = match proxy.call("ReadOne", &(NAMESPACE, KEY)).await {
+    let current: zbus::Result<OwnedVariant> = match proxy.call("ReadOne", &(NAMESPACE, KEY)).await {
         Ok(value) => Ok(value),
         Err(_) => proxy.call("Read", &(NAMESPACE, KEY)).await,
     };
@@ -106,7 +106,7 @@ async fn follow(state: &AtomicU8, ctx: &egui::Context) -> zbus::Result<()> {
         ctx.request_repaint();
     }
     while let Some(message) = changes.next().await {
-        if let Ok((namespace, key, value)) = message.body().deserialize::<(String, String, OwnedValue)>()
+        if let Ok((namespace, key, value)) = message.body().deserialize::<(String, String, OwnedVariant)>()
             && namespace == NAMESPACE
             && key == KEY
         {

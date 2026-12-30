@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 use crate::APP_ID;
 
@@ -56,7 +56,7 @@ struct Service {
 }
 
 impl Service {
-    fn send(&self, files: Vec<PathBuf>, platform_data: &HashMap<String, OwnedValue>) {
+    fn send(&self, files: Vec<PathBuf>, platform_data: &HashMap<String, OwnedVariant>) {
         let token = ["activation-token", "desktop-startup-id"]
             .iter()
             .find_map(|k| platform_data.get(*k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()));
@@ -69,16 +69,16 @@ impl Service {
 
 #[zbus::interface(name = "org.freedesktop.Application")]
 impl Service {
-    fn activate(&self, platform_data: HashMap<String, OwnedValue>) {
+    fn activate(&self, platform_data: HashMap<String, OwnedVariant>) {
         self.send(Vec::new(), &platform_data);
     }
 
-    fn open(&self, uris: Vec<String>, platform_data: HashMap<String, OwnedValue>) {
+    fn open(&self, uris: Vec<String>, platform_data: HashMap<String, OwnedVariant>) {
         let files = uris.iter().flat_map(|u| crate::wayland_dnd::parse_uri_list(u)).collect();
         self.send(files, &platform_data);
     }
 
-    fn activate_action(&self, _name: String, _parameter: Vec<OwnedValue>, platform_data: HashMap<String, OwnedValue>) {
+    fn activate_action(&self, _name: String, _parameter: Vec<OwnedVariant>, platform_data: HashMap<String, OwnedVariant>) {
         self.send(Vec::new(), &platform_data);
     }
 }
@@ -97,7 +97,7 @@ fn claim_name(name: &str, files: &[PathBuf]) -> Claim {
         if conn.object_server().at(PATH, service).await.is_err() {
             return Claim::Unavailable;
         }
-        let flags = zbus::fdo::RequestNameFlags::DoNotQueue.into();
+        let flags = zbus::fdo::RequestNameFlags::DO_NOT_QUEUE;
         match conn.request_name_with_flags(name, flags).await {
             Ok(zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner) => {
                 Claim::First(Instance { requests, ctx, _conn: conn })
@@ -114,10 +114,10 @@ fn claim_name(name: &str, files: &[PathBuf]) -> Claim {
 async fn hand_over(conn: &zbus::Connection, name: &str, files: &[PathBuf]) -> zbus::Result<()> {
     // The launcher's token: Wayland's, or the older startup notification id.
     let token = std::env::var("XDG_ACTIVATION_TOKEN").or_else(|_| std::env::var("DESKTOP_STARTUP_ID")).ok();
-    let mut platform_data: HashMap<&str, Value> = HashMap::new();
+    let mut platform_data: HashMap<&str, Variant> = HashMap::new();
     if let Some(token) = &token {
-        platform_data.insert("activation-token", Value::from(token.as_str()));
-        platform_data.insert("desktop-startup-id", Value::from(token.as_str()));
+        platform_data.insert("activation-token", Variant::from(token.as_str()));
+        platform_data.insert("desktop-startup-id", Variant::from(token.as_str()));
     }
     if files.is_empty() {
         conn.call_method(Some(name), PATH, Some(INTERFACE), "Activate", &(platform_data,)).await?;

@@ -27,9 +27,9 @@ rfd = "0.18"
 raw-window-handle = "0.6"
 smithay-client-toolkit = { version = "0.21", default-features = false }
 wayland-backend = { version = "0.3", features = ["client_system"] }
-# Already built for accesskit; used for the document portal.
+# futures-lite is already built for accesskit. zbus 6 (the document portal, the single-instance service, the colour scheme) builds next to the zbus 5 that accesskit_unix needs.
 futures-lite = "2"
-zbus = { version = "5", default-features = false, features = ["async-io"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 [dev-dependencies]
 eframe = "0.38"
