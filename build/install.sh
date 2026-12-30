@@ -60,7 +60,7 @@ install -Dm755 "$BIN/paleto" "$PREFIX/bin/paleto"
 if [ -x "$CWCONV/paleto-cwconv" ]; then
     rm -rf "$PREFIX/lib/paleto-modkit/cwconv"
     mkdir -p "$PREFIX/lib/paleto-modkit"
-    cp -r "$CWCONV" "$PREFIX/lib/paleto-modkit/cwconv"
+    cp -R "$CWCONV" "$PREFIX/lib/paleto-modkit/cwconv"
 else
     echo "note: paleto-cwconv not built, so Legacy files cannot be converted (build/build-cwconv.sh)"
 fi

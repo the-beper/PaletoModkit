@@ -76,7 +76,7 @@ stage() {
     install -Dm755 target/release/paleto-modkit "$1/bin/paleto-modkit"
     install -Dm755 target/release/paleto "$1/bin/paleto"
     mkdir -p "$1/lib/paleto-modkit"
-    cp -r target/cwconv "$1/lib/paleto-modkit/cwconv"
+    cp -R target/cwconv "$1/lib/paleto-modkit/cwconv"
     install -Dm644 "data/$ID.desktop" "$1/share/applications/$ID.desktop"
     install -Dm644 "data/$ID.metainfo.xml" "$1/share/metainfo/$ID.metainfo.xml"
     install -Dm644 "data/$ID.mime.xml" "$1/share/mime/packages/$ID.xml"

@@ -92,7 +92,7 @@ fx_project() {
     cp "$4"/*.sh "$1/build/"
     cp "$4"/release/*.sh "$4"/release/release-notes.py "$4"/release/release.conf "$1/build/release/"
     cp "$4"/flatpak/*.sh "$4"/flatpak/io.github.the_beper.PaletoModkit.yml "$4"/flatpak/permissions.txt "$1/build/flatpak/"
-    cp -r "$4/../data/icons" "$1/data/icons"
+    cp -R "$4/../data/icons" "$1/data/icons"
     printf '[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "%s"\nedition = "2024"\n' "$2" > "$1/Cargo.toml"
     {
         echo 'version = 4'

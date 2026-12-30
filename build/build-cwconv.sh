@@ -28,8 +28,8 @@ else
         mcr.microsoft.com/dotnet/sdk:10.0 sh -c "
             set -e
             mkdir -p /b/tools /b/third_party
-            cp -r /src/tools/$PROJECT /b/tools/
-            cp -r /src/third_party/codewalker /b/third_party/
+            cp -R /src/tools/$PROJECT /b/tools/
+            cp -R /src/third_party/codewalker /b/third_party/
             dotnet publish /b/tools/$PROJECT/paleto-$PROJECT.csproj $ARGS -o /out"
 fi
 echo "built $OUT/paleto-$PROJECT"

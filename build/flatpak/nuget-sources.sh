@@ -30,8 +30,8 @@ work=$PWD/target/nuget-restore
 rm -rf "$work"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tools" "$work/third_party"
-cp -r tools/cwconv "$work/tools/"
-cp -r third_party/codewalker "$work/third_party/"
+cp -R tools/cwconv "$work/tools/"
+cp -R third_party/codewalker "$work/third_party/"
 python3 "$script" build/flatpak/nuget-sources.json "$work/tools/cwconv/paleto-cwconv.csproj" \
     --runtime linux-x64 --freedesktop "$runtime" --dotnet 10 --dotnet-args -p:SelfContained=true
 
