@@ -115,7 +115,7 @@ jobs:
       - name: Tests
         run: cargo test --locked
       - name: Install what the AppImage needs
-        run: sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 zsync
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 zsync
       - name: Build release artifacts
         env:
           EXPECT_VERSION: ${{ needs.validate.outputs.version }}
@@ -191,7 +191,7 @@ jobs:
       - name: Check the checkout is the validated commit
         run: build/release/validate.sh --check-head "$COMMIT" --no-submodule
       - name: Install ostree
-        run: sudo apt-get install -y --no-install-recommends ostree
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ostree
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.validate.outputs.build_linux == 'true' }}
         with:
@@ -296,7 +296,7 @@ jobs:
       - name: Check the checkout is the validated commit
         run: build/release/validate.sh --check-head "$COMMIT" --no-submodule
       - name: Install flatpak and ostree
-        run: sudo apt-get install -y --no-install-recommends flatpak ostree
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends flatpak ostree
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flatpak-unsigned-${{ needs.validate.outputs.commit }}
@@ -359,7 +359,7 @@ jobs:
       - name: Check the checkout is the validated commit
         run: build/release/validate.sh --check-head "$COMMIT" --no-submodule
       - name: Install flatpak and ostree
-        run: sudo apt-get install -y --no-install-recommends flatpak ostree
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends flatpak ostree
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flatpak-prepared-${{ needs.validate.outputs.commit }}
@@ -419,7 +419,7 @@ jobs:
       - name: Check the checkout is the validated commit
         run: build/release/validate.sh --check-head "$COMMIT" --no-submodule
       - name: Install flatpak and ostree
-        run: sudo apt-get install -y --no-install-recommends flatpak ostree
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends flatpak ostree
       # By the id that check-flatpak pinned: an artifact of the same name uploaded again later has another id. An empty id would
       # download every artifact of the run into subfolders, and the next step finds no record there.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -479,7 +479,7 @@ jobs:
       - name: Check the checkout is the validated commit
         run: build/release/validate.sh --check-head "$COMMIT" --no-submodule
       - name: Install flatpak and ostree
-        run: sudo apt-get install -y --no-install-recommends flatpak ostree
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends flatpak ostree
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flatpak-sign-result-${{ needs.validate.outputs.commit }}
@@ -577,7 +577,7 @@ jobs:
       - name: Check the checkout is the validated commit
         run: build/release/validate.sh --check-head "$COMMIT" --no-submodule
       - name: Install ostree
-        run: sudo apt-get install -y --no-install-recommends ostree
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ostree
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.validate.outputs.build_linux == 'true' }}
         with:
